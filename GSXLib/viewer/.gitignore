@@ -1,0 +1,11 @@
+# intermediates (the gsxlib_viewer_mt*.sms templates ARE distributables, keep them)
+*.rel
+*.ihx
+*.asm
+*.sym
+*.lst
+*.noi
+*.lk
+*.map
+preview_test*.sms
+tmp_*.bin

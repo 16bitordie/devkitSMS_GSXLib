@@ -4,24 +4,24 @@
    ************************************************** */
 
 #ifndef TARGET_CV
-#define PSGDataPort         #0x7f
+#define PSGDataPort         0x7f
 #else
-#define PSGDataPort         #0xff
+#define PSGDataPort         0xff
 #endif
 
-#define PSGLatch            #0x80
-#define PSGData             #0x40
+#define PSGLatch            0x80
+#define PSGData             0x40
 
-#define PSGChannel0         #0b00000000
-#define PSGChannel1         #0b00100000
-#define PSGChannel2         #0b01000000
-#define PSGChannel3         #0b01100000
-#define PSGVolumeData       #0b00010000
+#define PSGChannel0         0b00000000
+#define PSGChannel1         0b00100000
+#define PSGChannel2         0b01000000
+#define PSGChannel3         0b01100000
+#define PSGVolumeData       0b00010000
 
-#define PSGWait             #0x38
-#define PSGSubString        #0x08
-#define PSGLoop             #0x01
-#define PSGEnd              #0x00
+#define PSGWait             0x38
+#define PSGSubString        0x08
+#define PSGLoop             0x01
+#define PSGEnd              0x00
 
 /* define PSGPort (SDCC z80 syntax) */
 #ifndef TARGET_CV

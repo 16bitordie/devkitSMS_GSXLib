@@ -25,6 +25,7 @@ note: if you're on Linux or on Windows, all binaries are supplied in the Linux o
 * for ColecoVision: place `SGlib.h` and `SGlib_CV.lib` in a SGlib folder in your projects root (or directly into your project folder if you prefer doing so)
 * (optional) if you plan to use PSG music/SFX, place `PSGlib.h` and `PSGlib.lib` (or `PSGlib_CV.lib` for ColecoVision) in a PSGlib folder in your projects root (or directly into your project folder if you prefer doing so)
 * (optional) if you plan to use MoonBlaster modules for FM music, place `MBMlib.h` and `MBMlib.rel` in a MBMlib folder in your projects root (or directly into your project folder if you prefer doing so)
+* (optional) if you plan to use GSLib for smooth 8-way background scrolling in your SMS game, place `GSLib.h` and `GSLib.rel` in a GSLib folder in your projects root (or directly into your project folder if you prefer doing so)
 
 ### How to use devkitSMS/SMSlib to code your own Master System/Game Gear program:
 
@@ -105,6 +106,20 @@ Once loaded, the program can be run with the `CALL &H9800` command.
 ```
   sdcc -o your_program.ihx -mz80 --no-std-crt0 --code-loc 0x8080 --data-loc 0x6000 crt0_cv.rel your_program.rel SGlib_CV.lib PSGlib_CV.lib
 ```
+
+### How to use devkitSMS/GSLib to add a smooth 8-way scrolling background to your SMS program:
+
+GSLib (the General Scroll Library, originally written by Psidum) is a general purpose 8 way scrolling engine based on 16×16 pixel metatiles, and it's included in this package.
+
+* include `GSLib.h` in your sources
+* compile your program as usual
+* link `GSLib.rel` after your code, together with the SMSlib library:
+```
+  sdcc -o your_program.ihx -mz80 --no-std-crt0 --data-loc 0xC000 crt0_sms.rel your_program.rel GSLib.rel SMSlib.lib
+```
+* read the GSLib [documentation](https://github.com/sverx/devkitSMS/blob/master/GSLib/README.md) for the API and the required data formats, and check the `examples/gslib_scroll` example for a complete working program.
+
+note: **GSXLib** (in the GSXLib folder) is a generalized version of GSLib supporting metatiles of 2×2, 4×4 *or* 8×8 tiles, selected at compile time by linking the matching module (`GSXLib_MT2.rel` / `GSXLib_MT4.rel` / `GSXLib_MT8.rel`) - same `GSL_*` API, zero runtime overhead (the 2×2 variant generates code identical to GSLib). See its [documentation](https://github.com/sverx/devkitSMS/blob/master/GSXLib/README.md) and [data formats](https://github.com/sverx/devkitSMS/blob/master/GSXLib/FORMATS.md), and check the `examples/gsxlib_scroll` example.
 
 ### How to add external data into your ROM:
 
@@ -211,8 +226,29 @@ void some_function (void) __banked {
 A few additional third-party libraries are available and can be used with devkitSMS:
 
 * Raphnet's [inlib](https://github.com/raphnet/inlib) - inlib is an input library for SMS supporting standard controllers, Genesis/MegaDrive controllers (3 and 6 buttons), the Light Phaser, and less common controllers such as the Paddle, the Sports Pad, and even the Mega Mouse (a mouse for megadrive) or the SEGA Graphic Board.
-* Psidum's [GSlib](https://github.com/sverx/GSLib) - GSlib is a general purpose 8 way scrolling engine for background, supporting 16×16 pixel metatiles (Development of this library is abandoned but I aim to fix any bug that is found. The link brings you to my forked repository that already has a few fixes).
 * Joe's [Banjo](https://github.com/joffb/banjo) - a FM+PSG (YM2413+SN76489) sound driver supporting furnace tracker modules.
+
+note: Psidum's GSlib, formerly listed here as a third-party library, is now included in this package (see the GSLib folder). The [original repository](https://github.com/sverx/GSLib) also provides the assembly version of the library and the UGT helper application.
+
+### Examples:
+
+The `examples` folder contains a few complete buildable programs:
+
+* `first_test` - minimal SMS/GG program, useful to check that your toolchain works
+* `hello_sms` - classic "Hello, World!" text output
+* `palette64` - shows all the 64 SMS colors on screen at once
+* `gslib_scroll` - smooth 8-way scrolling of a large map using GSLib
+* `gslib_demo` - Psidum's original GSLib demo: a small Zelda-style playable example with scrolling, metatile collisions, runtime map updates, sprites and PSG music
+* `gsxlib_scroll` - the GSXLib test bench: the same scrolling program built against the 2×2, 4×4 and 8×8 metatile variants (three ROMs showing a pixel-identical background, with border raster bands to compare the engine cost)
+* `gsxlib_demo` - the playable gslib_demo ported to GSXLib 4×4 metatiles, keeping the 16×16 gameplay granularity through per-quadrant properties/destruction tables
+* `gsxlib_parallax` - raster parallax strips (VDP line interrupt) over a GSXLib background: three bands scrolling at different speeds
+* `gsxlib_linescroll` - per-line raster effects over a GSXLib playfield using 2-scanline strips: four ROMs from one source (water wobble, flow gradient, elastic, layered parallax)
+
+Each example comes with its own Makefile; you can also build them all at once using the provided script, which first rebuilds the libraries from source with your local SDCC (this prevents the linker errors you would get when the distributed libraries were built with a different SDCC version than yours):
+```
+  cd examples
+  ./build_all.sh
+```
 
 
 ### Release your SMS/GG game on a cartridge:

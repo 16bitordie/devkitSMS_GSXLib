@@ -30,7 +30,7 @@ $(PROGNAME).sms: $(PROGNAME).ihx
 	$(IHX2SMS) $< $@
 
 clean:
-	rm -f *.rel *.ihx *.asm *.sym *.lst *.noi *.lk *.map *.sms *.gg
+	rm -f *.rel *.ihx *.asm *.sym *.lst *.noi *.lk *.map $(PROGNAME).sms $(PROGNAME).gg
 
 # When a linking error occurs, sdcc returns an error and make fails. However
 # a .ihx output file still gets created. This leads to make thinking that the .ihx

@@ -1,0 +1,50 @@
+CC=sdcc
+IHX2SMS=ihx2sms
+DEVKITSMS_BASE=../../
+SMSLIB_BASE=$(DEVKITSMS_BASE)/SMSlib
+SMSLIB_INCDIR=$(SMSLIB_BASE)/src
+PEEP_RULES=$(SMSLIB_BASE)/src/peep-rules.txt
+CRT0=$(DEVKITSMS_BASE)/crt0/crt0_sms.rel
+SMSLIB_LIB=$(SMSLIB_BASE)/SMSlib.lib          # Use distributed lib
+#SMSLIB_LIB=$(SMSLIB_BASE)/src/SMSlib.lib      # Use locally compiled lib
+GSXLIB_INCDIR=../src
+GSXLIB_DIR=..                                 # Use distributed modules
+#GSXLIB_DIR=../src                             # Use locally compiled modules
+
+CFLAGS=-mz80 -I$(SMSLIB_INCDIR) -I$(GSXLIB_INCDIR) --peep-file $(PEEP_RULES)
+# bank 2 = metatile definitions, bank 3 = descriptor/palette/tiles/scrolltable
+LDFLAGS=-mz80 --no-std-crt0 --data-loc 0xC000 -Wl-b_BANK2=0x28000 -Wl-b_BANK3=0x38000
+
+all: gsxlib_viewer_mt2.sms gsxlib_viewer_mt4.sms gsxlib_viewer_mt8.sms gsxlib_viewer_raw.sms
+
+main_mt%.rel: main.c
+	$(CC) $(CFLAGS) -DVIEWER_MT=$* -c -o $@ main.c
+
+main_raw.rel: main_raw.c
+	$(CC) $(CFLAGS) -c -o $@ main_raw.c
+
+bank2.rel: bank2.c
+	$(CC) -c -mz80 --constseg BANK2 bank2.c
+
+bank3.rel: bank3.c
+	$(CC) -c -mz80 --constseg BANK3 bank3.c
+
+gsxlib_viewer_mt2.ihx: main_mt2.rel bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt2.rel $(GSXLIB_DIR)/GSXLib_MT2.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+
+gsxlib_viewer_mt4.ihx: main_mt4.rel bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt4.rel $(GSXLIB_DIR)/GSXLib_MT4.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+
+gsxlib_viewer_mt8.ihx: main_mt8.rel bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt8.rel $(GSXLIB_DIR)/GSXLib_MT8.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+
+gsxlib_viewer_raw.ihx: main_raw.rel bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_raw.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+
+%.sms: %.ihx
+	$(IHX2SMS) $< $@
+
+clean:
+	rm -f *.rel *.ihx *.asm *.sym *.lst *.noi *.lk *.map *.sms
+
+.PHONY: gsxlib_viewer_mt2.ihx gsxlib_viewer_mt4.ihx gsxlib_viewer_mt8.ihx gsxlib_viewer_raw.ihx
