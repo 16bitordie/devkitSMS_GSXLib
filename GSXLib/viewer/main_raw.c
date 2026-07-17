@@ -18,8 +18,9 @@
 
 /* bank 3 contents, as seen through slot 2 when bank 3 is mapped */
 #define BANK3_DESCRIPTOR    ((const unsigned char *)0x8000)
-#define BANK3_PALETTE       ((const void *)0x8010)
-#define BANK3_TILES         ((const unsigned char *)0x8020)
+#define BANK3_BG_PALETTE    ((const void *)0x8010)
+#define BANK3_SPR_PALETTE   ((const void *)0x8020)
+#define BANK3_TILES         ((const unsigned char *)0x8030)
 
 /* bank 2 contents, as seen through slot 2 when bank 2 is mapped */
 #define MAP_HEADER          ((const unsigned char *)0x8000)
@@ -94,14 +95,15 @@ void main (void)
   if (BANK3_DESCRIPTOR[0] != 'G' || BANK3_DESCRIPTOR[1] != 'S' ||
       BANK3_DESCRIPTOR[2] != 'X' || BANK3_DESCRIPTOR[3] != 'V')
     fatal("NO DATA - PATCH THIS ROM");
-  if (BANK3_DESCRIPTOR[4] != 1)
+  if (BANK3_DESCRIPTOR[4] != 2)
     fatal("UNSUPPORTED DATA VERSION");
   if (BANK3_DESCRIPTOR[5] != 1)
     fatal("NOT A RAW TILEMAP");
 
   tiles_size = BANK3_DESCRIPTOR[6] | (BANK3_DESCRIPTOR[7] << 8);
 
-  SMS_loadBGPalette(BANK3_PALETTE);
+  SMS_loadBGPalette(BANK3_BG_PALETTE);
+  SMS_loadSpritePalette(BANK3_SPR_PALETTE);
   SMS_loadTiles(BANK3_TILES, 0, tiles_size);
 
   /* from now on the tilemap stays mapped in slot 2 */

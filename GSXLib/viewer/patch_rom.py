@@ -9,17 +9,23 @@ usage (metatile background, mt = 2/4/8):
   patch_rom.py <template.sms> <output.sms> --mt N
                --tiles tiles.bin --palette palette.bin
                --scrolltable scrolltable.bin --metatiles metatiles.bin
+               [--sprite-palette sprite_palette.bin]
 
 usage (raw tilemap background):
   patch_rom.py <template_raw.sms> <output.sms> --mt raw
                --tiles tiles.bin --palette palette.bin --tilemap map.bin
+               [--sprite-palette sprite_palette.bin]
+
+--sprite-palette fills CRAM 16-31, used by nametable entries with the
+palette-select bit (bit 11) set; omitted, those entries render black.
 """
 
 import argparse, sys
 
 BANK2_OFFSET     = 0x8000          # metatile definitions
-BANK3_OFFSET     = 0xC000          # descriptor + palette + tiles + scrolltable
+BANK3_OFFSET     = 0xC000          # descriptor + palettes + tiles + scrolltable
 BANK_SIZE        = 16384
+DATA_VERSION     = 2               # v2: BG palette + sprite palette, tiles at +0x30
 TILES_MAX        = 14336           # 448 tiles (VRAM up to the nametable)
 SCROLLTABLE_MAX  = 4109            # 13-byte header + 4096 cells (viewer RAM copy)
 MIN_MAP = {2: (17, 14), 4: (9, 7), 8: (5, 4)}     # min metatiles (w, h) per size
@@ -34,6 +40,7 @@ p.add_argument('template'); p.add_argument('output')
 p.add_argument('--mt', required=True, choices=('2', '4', '8', 'raw'))
 p.add_argument('--tiles', required=True)
 p.add_argument('--palette', required=True)
+p.add_argument('--sprite-palette', dest='sprite_palette')
 p.add_argument('--scrolltable'); p.add_argument('--metatiles')
 p.add_argument('--tilemap')
 a = p.parse_args()
@@ -46,6 +53,7 @@ mt = 1 if raw else int(a.mt)
 rom = bytearray(open(a.template, 'rb').read())
 tiles = open(a.tiles, 'rb').read()
 palette = open(a.palette, 'rb').read()
+sprite_palette = open(a.sprite_palette, 'rb').read() if a.sprite_palette else b''
 
 # ---- validations (an editor should perform these same checks) ----
 
@@ -54,6 +62,9 @@ if len(rom) != 65536 or rom[0x7FF0:0x7FF8] != b'TMR SEGA':
 
 if len(palette) < 16: palette = palette + bytes(16 - len(palette))   # pad to 16 colors
 if len(palette) != 16: fail("palette must be at most 16 bytes")
+
+if len(sprite_palette) < 16: sprite_palette = sprite_palette + bytes(16 - len(sprite_palette))
+if len(sprite_palette) != 16: fail("sprite palette must be at most 16 bytes")
 
 if len(tiles) == 0 or len(tiles) % 32: fail("tiles size must be a multiple of 32")
 if len(tiles) > TILES_MAX: fail(f"too many tiles (max {TILES_MAX//32})")
@@ -85,7 +96,7 @@ else:
     if len(defs) > BANK_SIZE: fail("metatile definitions table too big (max 16 KiB)")
     bank2_blob, bank3_extra = defs, st
 
-if 32 + len(tiles) + len(bank3_extra) > BANK_SIZE:
+if 48 + len(tiles) + len(bank3_extra) > BANK_SIZE:
     fail("tiles + scrolltable exceed the 16 KiB data bank")
 
 # ---- patching: clear both banks, then write the blobs ----
@@ -95,11 +106,12 @@ rom[BANK3_OFFSET:BANK3_OFFSET + BANK_SIZE] = bytes(BANK_SIZE)
 
 rom[BANK2_OFFSET:BANK2_OFFSET + len(bank2_blob)] = bank2_blob
 
-desc = b'GSXV' + bytes((1, mt, len(tiles) & 0xFF, len(tiles) >> 8)) + bytes(8)
+desc = b'GSXV' + bytes((DATA_VERSION, mt, len(tiles) & 0xFF, len(tiles) >> 8)) + bytes(8)
 rom[BANK3_OFFSET:BANK3_OFFSET + 16] = desc
 rom[BANK3_OFFSET + 0x10:BANK3_OFFSET + 0x20] = palette
-rom[BANK3_OFFSET + 0x20:BANK3_OFFSET + 0x20 + len(tiles)] = tiles
-o = BANK3_OFFSET + 0x20 + len(tiles)
+rom[BANK3_OFFSET + 0x20:BANK3_OFFSET + 0x30] = sprite_palette
+rom[BANK3_OFFSET + 0x30:BANK3_OFFSET + 0x30 + len(tiles)] = tiles
+o = BANK3_OFFSET + 0x30 + len(tiles)
 rom[o:o + len(bank3_extra)] = bank3_extra
 
 # (no checksum fixup needed: the header declares a 32 KiB checksum range,

@@ -185,8 +185,20 @@ verified facts of their own):
   ISR dispatch plus a C handler costs ~300 cycles, more than one 228-cycle
   scanline — armed with reg 10 = 0 the chain falls behind ~1 line per
   interrupt and the effect smears to twice its height. True single-line
-  effects need a hand-written asm ISR at address 0x38 (~120 cycles,
-  doable, but outside SMSlib's handler model);
+  effects need an escape from the handler model. The reference escape is
+  the **HALT method** (`examples/gsxlib_layers_1px`): a custom crt0 points
+  the IRQ vector at a minimal asm ISR (acknowledge and return, ~85
+  cycles), reg 10 = 0 fires one IRQ per scanline *only while the band
+  runs*, and the band code sits in `ei : halt` — since HALT is the only
+  instruction running when each IRQ arrives, acceptance latency is
+  constant and every write lands on the same spot of every line: **zero
+  jitter**, ~7% of the frame of real work for 32 lines, and the CPU
+  sleeps while it waits. The alternative, when the toolchain must stay
+  stock, is **racing the beam**: no interrupts, a cycle-counted asm loop
+  entered at scanline 0 writing one value per 228-cycle iteration — but
+  the sync is a V-counter busy-poll (±25-cycle frame-to-frame phase, and
+  a VBlank overrun skips the whole band for a frame) and the padding
+  spins the CPU the band would otherwise sleep;
 * armed with reg 10 = 1 during VBlank, the chain underflows on lines
   1, 3, 5...; by the *k+2 rule* the handler's walk starts at **index 1**
   and the VBlank-written `lineScroll[0]` covers the first lines (strip
@@ -244,3 +256,7 @@ the playfield, one ROM per pattern built from a single source
 (`-DLINE_MODE=N`): `gsxlib_wobble.sms`, `gsxlib_flow.sms`,
 `gsxlib_elastic.sms` and `gsxlib_layers.sms`, each with a flat A/B
 reference on button 2 (hold).
+
+For the true 1-scanline limit, `examples/gsxlib_layers_1px` rebuilds the
+layered-parallax pattern as 32 one-line strips with the zero-jitter HALT
+method (custom crt0 + minimal ISR, one HALT-locked write per scanline).

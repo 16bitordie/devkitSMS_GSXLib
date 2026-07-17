@@ -13,7 +13,7 @@ One source, **four ROMs** — the effect is chosen at build time (`-DLINE_MODE=N
 
 Shared machinery in all four (specified in [PARALLAX.md §6](../../GSXLib/PARALLAX.md)):
 
-* **2-scanline granularity** (reg 10 = 1) — the minimum stable rate from a C handler: the SMSlib ISR dispatch plus the handler costs ~300 cycles, more than one 228-cycle scanline (single-line effects need a hand-written asm ISR)
+* **2-scanline granularity** (reg 10 = 1) — the minimum stable rate from a C handler: the SMSlib ISR dispatch plus the handler costs ~300 cycles, more than one 228-cycle scanline (for true single-line effects see [gsxlib_layers_1px](../gsxlib_layers_1px/README.md), which replaces the C handler with the HALT method)
 * the **k+2 mapping**: the walk starts at index 1, the VBlank-written value covers the first lines
 * **stopping the chain**: after the last value, reg 10 = 255 silences the rest of the frame; VBlank re-arms
 * the **synchronization rule**: tables are rebuilt inside VBlank, after `GSL_VBlank()`

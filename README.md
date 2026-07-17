@@ -243,6 +243,11 @@ The `examples` folder contains a few complete buildable programs:
 * `gsxlib_demo` - the playable gslib_demo ported to GSXLib 4×4 metatiles, keeping the 16×16 gameplay granularity through per-quadrant properties/destruction tables
 * `gsxlib_parallax` - raster parallax strips (VDP line interrupt) over a GSXLib background: three bands scrolling at different speeds
 * `gsxlib_linescroll` - per-line raster effects over a GSXLib playfield using 2-scanline strips: four ROMs from one source (water wobble, flow gradient, elastic, layered parallax)
+* `gsxlib_layers_1px` - the layered parallax at true 1-scanline granularity with **zero jitter**: the classic HALT method on a custom crt0 (32 one-line depth layers, one HALT-locked scroll write per scanline)
+* `gsxlib_foreground_1px` - the mirror of `gsxlib_layers_1px`: a 1-scanline *foreground* band running faster than the playfield (~2x at the top) and decelerating to 1:1 at its lower edge (overhead canopy / low clouds), same zero-jitter HALT machinery
+* `gsxlib_lake_1px` - a 1-scanline composite raster summing two terms: the layered-parallax depth gradient plus a flowing water wobble (a rippling lake surface that gains parallax depth as you scroll)
+* `gsxlib_lake_foreground_1px` - the foreground counterpart of `gsxlib_lake_1px`: the same water wobble over the *foreground* depth gradient (a rippling sheet sweeping past overhead)
+* `gsxlib_lake_split_1px` - both at once on a split screen: the background lake on the top 32 scanlines, the foreground lake on the bottom 32, a plain playfield between them; the mid-screen gap is slept through (line-counter scheduled) so two bands cost roughly twice one, not a full-screen raster
 
 Each example comes with its own Makefile; you can also build them all at once using the provided script, which first rebuilds the libraries from source with your local SDCC (this prevents the linker errors you would get when the distributed libraries were built with a different SDCC version than yours):
 ```

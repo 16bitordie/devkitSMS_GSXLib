@@ -7,7 +7,7 @@
  * ROM layout (64 KB):
  *   banks 0-1  viewer code (this program + GSXLib + SMSlib)
  *   bank 2     metatile definitions (mapped in slot 2 while scrolling)
- *   bank 3     descriptor + palette + tiles + scrolltable (init-only)
+ *   bank 3     descriptor + BG/sprite palettes + tiles + scrolltable (init-only)
  *
  * Use the D-Pad to scroll around (hold button 1 for 8px/frame turbo).
  */
@@ -24,8 +24,9 @@
 
 /* bank 3 contents, as seen through slot 2 when bank 3 is mapped */
 #define BANK3_DESCRIPTOR    ((const unsigned char *)0x8000)
-#define BANK3_PALETTE       ((const void *)0x8010)
-#define BANK3_TILES         ((const unsigned char *)0x8020)
+#define BANK3_BG_PALETTE    ((const void *)0x8010)
+#define BANK3_SPR_PALETTE   ((const void *)0x8020)
+#define BANK3_TILES         ((const unsigned char *)0x8030)
 
 /* bank 2 contents, as seen through slot 2 when bank 2 is mapped */
 #define METATILE_DEFS       ((void *)0x8000)
@@ -60,14 +61,15 @@ void main (void)
   if (BANK3_DESCRIPTOR[0] != 'G' || BANK3_DESCRIPTOR[1] != 'S' ||
       BANK3_DESCRIPTOR[2] != 'X' || BANK3_DESCRIPTOR[3] != 'V')
     fatal("NO DATA - PATCH THIS ROM");
-  if (BANK3_DESCRIPTOR[4] != 1)
+  if (BANK3_DESCRIPTOR[4] != 2)
     fatal("UNSUPPORTED DATA VERSION");
   if (BANK3_DESCRIPTOR[5] != VIEWER_MT)
     fatal("METATILE SIZE MISMATCH");
 
   tiles_size = BANK3_DESCRIPTOR[6] | (BANK3_DESCRIPTOR[7] << 8);
 
-  SMS_loadBGPalette(BANK3_PALETTE);
+  SMS_loadBGPalette(BANK3_BG_PALETTE);
+  SMS_loadSpritePalette(BANK3_SPR_PALETTE);
   SMS_loadTiles(BANK3_TILES, 0, tiles_size);
 
   /* copy the scrolltable to RAM (it is self-describing: 13-byte header
