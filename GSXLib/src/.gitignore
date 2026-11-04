@@ -2,3 +2,4 @@
 *.asm
 *.sym
 *.lst
+GSXStrips.lib

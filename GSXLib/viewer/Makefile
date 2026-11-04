@@ -14,6 +14,8 @@ SMSLIB_LIB=$(SMSLIB_BASE)/src/SMSlib.lib
 GSXLIB_INCDIR=../src
 GSXLIB_DIR=..
 #GSXLIB_DIR=../src
+# The strips runtime (data version 3's strip table), from GSXLib/src's Makefile.
+GSXSTRIPS_LIB=$(GSXLIB_DIR)/GSXStrips.lib
 
 CFLAGS=-mz80 -I$(SMSLIB_INCDIR) -I$(GSXLIB_INCDIR) --peep-file $(PEEP_RULES)
 # bank 2 = metatile definitions, bank 3 = descriptor/palette/tiles/scrolltable
@@ -34,16 +36,16 @@ bank3.rel: bank3.c
 	$(CC) -c -mz80 --constseg BANK3 bank3.c
 
 gsxlib_viewer_mt2.ihx: main_mt2.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt2.rel $(GSXLIB_DIR)/GSXLib_MT2.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt2.rel $(GSXLIB_DIR)/GSXLib_MT2.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_mt4.ihx: main_mt4.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt4.rel $(GSXLIB_DIR)/GSXLib_MT4.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt4.rel $(GSXLIB_DIR)/GSXLib_MT4.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_mt8.ihx: main_mt8.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt8.rel $(GSXLIB_DIR)/GSXLib_MT8.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt8.rel $(GSXLIB_DIR)/GSXLib_MT8.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_raw.ihx: main_raw.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_raw.rel $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_raw.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 %.sms: %.ihx
 	$(IHX2SMS) $< $@

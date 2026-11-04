@@ -34,9 +34,13 @@ Switching size later means relinking against another module and regenerating the
 | `GSL_metatileUpdate` calls per frame | 8 | 4 | 2 |
 | engine RAM use | 263 bytes | 319 bytes | 467 bytes |
 
+### Raster strips (parallax)
+
+`GSXStrips.lib` runs the raster strips of [PARALLAX.md](PARALLAX.md) - the screen as horizontal bands of tile rows, each scrolled sideways its own way by the line interrupt - straight from the strip table an editor exports (PARALLAX.md §5): four calls, `GSL_stripsInit`, `GSL_stripsUpdate`, `GSL_stripsVBlank` and `GSL_stripsPause` (see [GSXStrips.h](src/GSXStrips.h) and PARALLAX.md §7). It is a library, linked only when called, and works over any of the three engine builds. `crt0_strips.rel` is an optional `crt0_sms.rel` whose IRQ vector takes the strips' line interrupts without SMSlib's ISR, 44 cycles cheaper each.
+
 ### Background viewer (editor integration)
 
-The [viewer](viewer/) folder contains four **patchable template ROMs** (the three metatile sizes plus a raw-tilemap variant for backgrounds without metatiles) that let an editor implement a "test background in emulator" button with no compiler involved: the editor injects its exported binaries at fixed ROM offsets and launches the emulator. See [viewer/VIEWER.md](viewer/VIEWER.md) for the patch contract and a C# integration guide (`patch_rom.py` is the reference patcher implementation).
+The [viewer](viewer/) folder contains four **patchable template ROMs** (the three metatile sizes plus a raw-tilemap variant for backgrounds without metatiles) that let an editor implement a "test background in emulator" button with no compiler involved: the editor injects its exported binaries at fixed ROM offsets and launches the emulator. Since data version 3 a strip table can come along, and the viewers scroll the strips with GSXStrips. See [viewer/VIEWER.md](viewer/VIEWER.md) for the patch contract and a C# integration guide (`patch_rom.py` is the reference patcher implementation).
 
 ### Rebuilding the library
 
@@ -45,7 +49,7 @@ cd src
 make            (or mingw32-make on Windows)
 ```
 
-This produces the three `.rel` variants with your local SDCC (4.2.0 or newer required).
+This produces the three `.rel` variants, `GSXStrips.lib` and `crt0_strips.rel` with your local SDCC (4.2.0 or newer required). The copies next to this README are the ones the viewer links.
 
 ### Credits and license
 

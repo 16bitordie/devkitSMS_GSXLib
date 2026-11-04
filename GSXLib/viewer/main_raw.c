@@ -12,9 +12,13 @@
  * column/row is rewritten when an 8px boundary is crossed.
  *
  * Use the D-Pad to scroll around (hold button 1 for 8px/frame turbo).
+ * With a strip table (data version 3) the screen's strips scroll each
+ * their own way (GSXStrips, PARALLAX.md): the window then stays at the
+ * top of the map, and 8 px short of its right edge.
  */
 
 #include "SMSlib.h"
+#include "GSXStrips.h"
 
 /* bank 3 contents, as seen through slot 2 when bank 3 is mapped */
 #define BANK3_DESCRIPTOR    ((const unsigned char *)0x8000)
@@ -26,12 +30,26 @@
 #define MAP_HEADER          ((const unsigned char *)0x8000)
 #define MAP_ENTRIES         ((const unsigned int *)0x8004)
 
+#define STRIPS_RAM_MAX      (1 + 4 * GSL_STRIPS_MAX)
+
+/* descriptor byte 8 (data version 3) */
+#define FLAG_STRIPS         0x01    /* a strip table follows the tiles */
+#define FLAG_LOCK_Y         0x02    /* the window stays at the top of the map */
+
 #define SCREEN_WIDTH    256
 #define SCREEN_HEIGHT   192
+#define STRIPS_MARGIN   8           /* PARALLAX.md section 3 */
 
 unsigned int mapW, mapH;            /* map size, in tiles */
 unsigned int x, y;                  /* window position, in map pixels */
 unsigned char y224;                 /* y modulo 224 (the nametable height) */
+unsigned char strips_ram[STRIPS_RAM_MAX];
+
+/* the column coming in: read from the map during the active display, written
+   in the VBlank in one go - written a tile at a time it ran past the VBlank,
+   where a strip's line interrupt would send its tiles elsewhere */
+unsigned int column[28];
+unsigned char columnX, columnTop, columnRows;
 
 void fatal (const unsigned char *msg)
 {
@@ -41,22 +59,37 @@ void fatal (const unsigned char *msg)
   for (;;) ;
 }
 
-/* write map column c into nametable column c mod 32 (rows of the current
-   window, clipped to the map height) */
-void writeColumn (unsigned int c)
+/* read map column c, for nametable column c mod 32 (rows of the current
+   window, clipped to the map height) - during the active display */
+void readColumn (unsigned int c)
 {
   unsigned int r = y >> 3;
   const unsigned int *src;
-  unsigned char nt, i;
+  unsigned char i;
 
+  columnRows = 0;
   if (c >= mapW) return;
   src = MAP_ENTRIES + r * mapW + c;
-  nt = r % 28;
-  for (i = 0; i < 28; i++, r++, src += mapW) {
-    if (r >= mapH) break;
-    SMS_setTileatXY(c & 31, nt, *src);
-    if (++nt == 28) nt = 0;
-  }
+  for (i = 0; i < 28 && r < mapH; i++, r++, src += mapW)
+    column[i] = *src;
+  columnRows = i;
+  columnX = c & 31;
+  columnTop = (y >> 3) % 28;
+}
+
+/* write the column read in, in the VBlank: in two runs when it wraps past
+   the bottom of the nametable */
+void writeColumn (void)
+{
+  unsigned char first;
+
+  if (!columnRows) return;
+  first = 28 - columnTop;
+  if (first > columnRows) first = columnRows;
+  SMS_loadTileMapArea(columnX, columnTop, column, 1, first);
+  if (columnRows > first)
+    SMS_loadTileMapArea(columnX, 0, column + first, 1, columnRows - first);
+  columnRows = 0;
 }
 
 /* write map row r into nametable row r mod 28 (the 32 columns of the
@@ -83,8 +116,10 @@ void writeRow (unsigned int r)
 
 void main (void)
 {
-  unsigned int ks, pos, room, tiles_size, oldcx, oldcy, r, i;
+  unsigned int ks, pos, room, tiles_size, oldcx, oldcy, r, i, margin;
+  unsigned char flags, lockY;
   signed char dx, dy, speed;
+  const unsigned char *src;
 
   SMS_displayOff();
   SMS_VRAMmemsetW(0, 0x0000, 16384);            /* clear VRAM */
@@ -95,16 +130,25 @@ void main (void)
   if (BANK3_DESCRIPTOR[0] != 'G' || BANK3_DESCRIPTOR[1] != 'S' ||
       BANK3_DESCRIPTOR[2] != 'X' || BANK3_DESCRIPTOR[3] != 'V')
     fatal("NO DATA - PATCH THIS ROM");
-  if (BANK3_DESCRIPTOR[4] != 2)
+  if (BANK3_DESCRIPTOR[4] != 2 && BANK3_DESCRIPTOR[4] != 3)
     fatal("UNSUPPORTED DATA VERSION");
   if (BANK3_DESCRIPTOR[5] != 1)
     fatal("NOT A RAW TILEMAP");
 
   tiles_size = BANK3_DESCRIPTOR[6] | (BANK3_DESCRIPTOR[7] << 8);
+  flags = (BANK3_DESCRIPTOR[4] >= 3) ? BANK3_DESCRIPTOR[8] : 0;
 
   SMS_loadBGPalette(BANK3_BG_PALETTE);
   SMS_loadSpritePalette(BANK3_SPR_PALETTE);
   SMS_loadTiles(BANK3_TILES, 0, tiles_size);
+
+  /* the strip table after the tiles, to RAM: bank 3 goes now */
+  if (flags & FLAG_STRIPS) {
+    src = BANK3_TILES + tiles_size;
+    if (src[0] == 0 || src[0] > GSL_STRIPS_MAX)
+      fatal("BAD STRIP TABLE");
+    for (i = 0; i < 1 + 4 * src[0]; i++) strips_ram[i] = src[i];
+  }
 
   /* from now on the tilemap stays mapped in slot 2 */
   SMS_mapROMBank(2);
@@ -123,6 +167,19 @@ void main (void)
   SMS_setBGScrollX(0);
   SMS_setBGScrollY(0);
 
+  /* the strips, scrolled from the line interrupt from the first VBlank on;
+     a table with a single strip is the playfield alone */
+  margin = 0;
+  lockY = (flags & FLAG_LOCK_Y) != 0;
+  if (flags & FLAG_STRIPS) {
+    if (GSL_stripsInit(strips_ram, 0) != GSL_STRIPS_OK)
+      fatal("BAD STRIP TABLE");
+    if (strips_ram[0] > 1) {
+      margin = STRIPS_MARGIN;
+      lockY = 1;
+    }
+  }
+
   /* hide the leftmost column, where the incoming tiles appear */
   SMS_VDPturnOnFeature(VDPFEATURE_HIDEFIRSTCOL);
   SMS_displayOn();
@@ -138,11 +195,14 @@ void main (void)
       pos = x;
       dx = -((pos >= (unsigned int)speed) ? speed : (signed char)pos);
     } else if (ks & PORT_A_KEY_RIGHT) {
-      room = (mapW << 3) - SCREEN_WIDTH - x;
+      room = (mapW << 3) - SCREEN_WIDTH - margin - x;
+      if ((int)room < 0) room = 0;
       dx = (room >= (unsigned int)speed) ? speed : (signed char)room;
     }
 
-    if (ks & PORT_A_KEY_UP) {
+    if (lockY) {
+      /* the strips are rows of the screen: no vertical scroll */
+    } else if (ks & PORT_A_KEY_UP) {
       pos = y;
       dy = -((pos >= (unsigned int)speed) ? speed : (signed char)pos);
     } else if (ks & PORT_A_KEY_DOWN) {
@@ -157,14 +217,19 @@ void main (void)
     if (dy > 0 && y224 >= 224) y224 -= 224;
     if (dy < 0 && y224 >= 224) y224 += 224;    /* wrapped below zero */
 
+    if ((x >> 3) > oldcx) readColumn((x >> 3) + 32);
+    else if ((x >> 3) < oldcx) readColumn((x >> 3) + 1);
+
+    GSL_stripsUpdate(x);            /* does nothing without strips */
+
     SMS_waitForVBlank();
 
     /* update the scroll registers and the incoming strips */
     SMS_setBGScrollX((unsigned char)(0 - x));
     SMS_setBGScrollY(y224);
+    GSL_stripsVBlank();             /* the top strip's scroll, the line interrupt */
 
-    if ((x >> 3) > oldcx) writeColumn((x >> 3) + 32);
-    else if ((x >> 3) < oldcx) writeColumn((x >> 3) + 1);
+    writeColumn();
 
     if ((y >> 3) > oldcy) writeRow((y >> 3) + 27);
     else if ((y >> 3) < oldcy) writeRow(y >> 3);
@@ -172,4 +237,4 @@ void main (void)
 }
 
 SMS_EMBED_SEGA_ROM_HEADER(9999,0);
-SMS_EMBED_SDSC_HEADER_AUTO_DATE(1,0,"GSXLib","GSXLib background viewer RAW","patchable raw-tilemap preview ROM for editor integration");
+SMS_EMBED_SDSC_HEADER_AUTO_DATE(3,0,"GSXLib","GSXLib background viewer RAW","patchable raw-tilemap preview ROM for editor integration");

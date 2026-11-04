@@ -5,15 +5,20 @@
  * time). See VIEWER.md for the patch contract.
  *
  * ROM layout (64 KB):
- *   banks 0-1  viewer code (this program + GSXLib + SMSlib)
+ *   banks 0-1  viewer code (this program + GSXLib + GSXStrips + SMSlib)
  *   bank 2     metatile definitions (mapped in slot 2 while scrolling)
- *   bank 3     descriptor + BG/sprite palettes + tiles + scrolltable (init-only)
+ *   bank 3     descriptor + BG/sprite palettes + tiles + scrolltable
+ *              [+ strip table] (init-only)
  *
  * Use the D-Pad to scroll around (hold button 1 for 8px/frame turbo).
+ * With a strip table (data version 3) the screen's strips scroll each
+ * their own way (GSXStrips, PARALLAX.md): the window then stays at the
+ * top of the map, and 8 px short of its right edge.
  */
 
 #include "SMSlib.h"
 #include "GSXLib.h"
+#include "GSXStrips.h"
 
 #ifndef VIEWER_MT
 #define VIEWER_MT 2                 /* metatile size variant, set by the Makefile */
@@ -32,11 +37,18 @@
 #define METATILE_DEFS       ((void *)0x8000)
 
 #define SCROLLTABLE_RAM_MAX 4109    /* 13-byte header + up to 4096 map cells */
+#define STRIPS_RAM_MAX      (1 + 4 * GSL_STRIPS_MAX)
+
+/* descriptor byte 8 (data version 3) */
+#define FLAG_STRIPS         0x01    /* a strip table follows the scrolltable */
+#define FLAG_LOCK_Y         0x02    /* the window stays at the top of the map */
 
 #define SCREEN_WIDTH    256
 #define SCREEN_HEIGHT   192
+#define STRIPS_MARGIN   8           /* PARALLAX.md section 3 */
 
 unsigned char scrolltable_ram[SCROLLTABLE_RAM_MAX];
+unsigned char strips_ram[STRIPS_RAM_MAX];
 
 void fatal (const unsigned char *msg)
 {
@@ -48,7 +60,8 @@ void fatal (const unsigned char *msg)
 
 void main (void)
 {
-  unsigned int ks, pos, room, tiles_size, st_size, i;
+  unsigned int ks, pos, room, tiles_size, st_size, i, margin;
+  unsigned char flags, lockY;
   signed char dx, dy, speed;
   const unsigned char *src;
 
@@ -61,12 +74,13 @@ void main (void)
   if (BANK3_DESCRIPTOR[0] != 'G' || BANK3_DESCRIPTOR[1] != 'S' ||
       BANK3_DESCRIPTOR[2] != 'X' || BANK3_DESCRIPTOR[3] != 'V')
     fatal("NO DATA - PATCH THIS ROM");
-  if (BANK3_DESCRIPTOR[4] != 2)
+  if (BANK3_DESCRIPTOR[4] != 2 && BANK3_DESCRIPTOR[4] != 3)
     fatal("UNSUPPORTED DATA VERSION");
   if (BANK3_DESCRIPTOR[5] != VIEWER_MT)
     fatal("METATILE SIZE MISMATCH");
 
   tiles_size = BANK3_DESCRIPTOR[6] | (BANK3_DESCRIPTOR[7] << 8);
+  flags = (BANK3_DESCRIPTOR[4] >= 3) ? BANK3_DESCRIPTOR[8] : 0;
 
   SMS_loadBGPalette(BANK3_BG_PALETTE);
   SMS_loadSpritePalette(BANK3_SPR_PALETTE);
@@ -80,12 +94,33 @@ void main (void)
     fatal("SCROLLTABLE TOO BIG");
   for (i = 0; i < st_size; i++) scrolltable_ram[i] = src[i];
 
+  /* and the strip table after it, to RAM too: bank 3 goes now */
+  if (flags & FLAG_STRIPS) {
+    src += st_size;
+    if (src[0] == 0 || src[0] > GSL_STRIPS_MAX)
+      fatal("BAD STRIP TABLE");
+    for (i = 0; i < 1 + 4 * src[0]; i++) strips_ram[i] = src[i];
+  }
+
   /* from now on the metatile definitions stay mapped in slot 2 */
   SMS_mapROMBank(2);
 
   GSL_initializeMap(scrolltable_ram, METATILE_DEFS);
   GSL_positionWindow(0, 0);
   GSL_refreshVDP();
+
+  /* the strips, scrolled from the line interrupt from the first VBlank on;
+     a table with a single strip is the playfield alone */
+  margin = 0;
+  lockY = (flags & FLAG_LOCK_Y) != 0;
+  if (flags & FLAG_STRIPS) {
+    if (GSL_stripsInit(strips_ram, 0) != GSL_STRIPS_OK)
+      fatal("BAD STRIP TABLE");
+    if (strips_ram[0] > 1) {
+      margin = STRIPS_MARGIN;
+      lockY = 1;
+    }
+  }
 
   /* hide the leftmost column, where the incoming tiles appear */
   SMS_VDPturnOnFeature(VDPFEATURE_HIDEFIRSTCOL);
@@ -102,11 +137,14 @@ void main (void)
       pos = GSL_getCurrentX();
       dx = -((pos >= (unsigned int)speed) ? speed : (signed char)pos);
     } else if (ks & PORT_A_KEY_RIGHT) {
-      room = GSL_getMapWidthInPixels() - SCREEN_WIDTH - GSL_getCurrentX();
+      room = GSL_getMapWidthInPixels() - SCREEN_WIDTH - margin - GSL_getCurrentX();
+      if ((int)room < 0) room = 0;
       dx = (room >= (unsigned int)speed) ? speed : (signed char)room;
     }
 
-    if (ks & PORT_A_KEY_UP) {
+    if (lockY) {
+      /* the strips are rows of the screen: no vertical scroll */
+    } else if (ks & PORT_A_KEY_UP) {
       pos = GSL_getCurrentY();
       dy = -((pos >= (unsigned int)speed) ? speed : (signed char)pos);
     } else if (ks & PORT_A_KEY_DOWN) {
@@ -115,11 +153,13 @@ void main (void)
     }
 
     GSL_scroll(dx, dy);
+    GSL_stripsUpdate(GSL_getCurrentX());   /* does nothing without strips */
 
     SMS_waitForVBlank();
     GSL_VBlank();                  /* write the pending updates to the VDP */
+    GSL_stripsVBlank();            /* the top strip's scroll, the line interrupt */
   }
 }
 
 SMS_EMBED_SEGA_ROM_HEADER(9999,0);
-SMS_EMBED_SDSC_HEADER_AUTO_DATE(1,0,"GSXLib","GSXLib background viewer MT" XSTR(VIEWER_MT),"patchable background preview ROM for editor integration");
+SMS_EMBED_SDSC_HEADER_AUTO_DATE(3,0,"GSXLib","GSXLib background viewer MT" XSTR(VIEWER_MT),"patchable background preview ROM for editor integration");

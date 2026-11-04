@@ -20,6 +20,11 @@ Everything needed is already in SMSlib:
 The working reference implementation is the **`examples/gsxlib_parallax`**
 example (three strips: far 1/4, near 1/2, playfield 1:1).
 
+GSXLib also ships it as a runtime: **GSXStrips** (`GSXStrips.lib`, see
+section 7) runs the strips of a section 5 strip table - the one an editor
+exports - with the line interrupt, the counter schedule and the
+synchronization rule of section 4 done for you.
+
 ---
 
 ## 1. The strip model
@@ -32,6 +37,7 @@ modes:
 |---|---|---|
 | **relative** | `cameraX × factor` (signed 8.8 fixed point) | layers tied to the world: `0x0100` = the playfield, `0x0080` = half speed, `0x0040` = quarter, `0x0000` = static (HUD), negative = opposite direction |
 | **autonomous** | accumulator `+= velocity` (signed 8.8 px/frame) | self-moving layers (drifting clouds) |
+| **autonomous over the stage** | `cameraX + accumulator` (the accumulator as above) | layers moving on their own *in the world*: clouds the camera also carries past |
 
 Fixed point is not optional: fractional speeds without a sub-pixel
 accumulator (or a power-of-two shift of the camera, as the example does)
@@ -148,9 +154,9 @@ A small blob, designed to live next to the scrolltable export:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | byte | strip count N (1..8) |
-| 1 + i×4 | byte | `start_row` — first tile row (8px units) of strip *i*; entry 0 must be 0; strictly ascending |
-| | byte | `mode`: 0 = relative to camera, 1 = autonomous |
-| | word | `speed`, signed 8.8 little-endian (factor for mode 0, px/frame for mode 1) |
+| 1 + i×4 | byte | `start_row` — first tile row (8px units) of strip *i*; entry 0 must be 0; strictly ascending, below 24 |
+| | byte | `mode`: 0 = relative to camera, 1 = autonomous, 2 = autonomous over the stage |
+| | word | `speed`, signed 8.8 little-endian (factor for mode 0, px/frame for modes 1 and 2; positive moves the content left) |
 
 A strip extends to the next strip's `start_row` (the last one to the bottom
 of the screen). The playfield is the strip with mode 0 and speed `0x0100`;
@@ -260,3 +266,63 @@ reference on button 2 (hold).
 For the true 1-scanline limit, `examples/gsxlib_layers_1px` rebuilds the
 layered-parallax pattern as 32 one-line strips with the zero-jitter HALT
 method (custom crt0 + minimal ISR, one HALT-locked write per scanline).
+
+## 7. The strips runtime (GSXStrips)
+
+`GSXStrips.lib` (`src/GSXStrips.c`, `GSXStrips.h`) runs a section 5 strip
+table as it comes from the editor: tile-row strips, modes 0, 1 and 2. It is a
+library, so a game links only what it calls; it uses SMSlib for the line
+interrupt and knows nothing of the scroll engine but the window's x, so it
+works over GSXLib's maps (any metatile size) and over any other scroller
+that writes its columns aligned to the playfield scroll.
+
+```c
+#include "GSXStrips.h"
+
+GSL_stripsInit(strip_table, GSL_getCurrentX());   /* once, before the first VBlank */
+
+for (;;) {
+  /* ...the frame's logic, GSL_scroll(dx, 0)... */
+  GSL_stripsUpdate(GSL_getCurrentX());            /* once, after GSL_scroll */
+  SMS_waitForVBlank();
+  GSL_VBlank();
+  GSL_stripsVBlank();                             /* straight after GSL_VBlank */
+}
+```
+
+| Call | When | What |
+|---|---|---|
+| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS` or `_BAD_MODE`), works out each strip's factor and drift, a step table for window moves of -8..+8 px and the line counter's schedule, and installs its line handler. A single strip (the playfield alone) runs nothing. |
+| `GSL_stripsUpdate(x)` | once a frame, after the frame's `GSL_scroll` | moves the strips on to the window's new x (and the drifting ones by a frame) into the table the next VBlank shows; a move over 8 px is a jump (a product per strip) |
+| `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled | hands that table to the line interrupt, writes the top strip's scroll, starts the counter |
+| `GSL_stripsPause()` | before any VDP access outside the VBlank (`GSL_refreshVDP`...) | the line interrupt off until the next `GSL_stripsVBlank`: its register writes would send those writes elsewhere |
+
+The synchronization rule of section 4 holds by construction: the update
+fills a second table during the frame, from the x `GSL_VBlank` will put on
+the screen, and `GSL_stripsVBlank` swaps it in. The schedule is section 4's:
+the VBlank's count runs out twice - at `first` and `2 × first + 1`, `first`
+= min(3, (line - 3) / 2) for the first strip below the top one - then once
+for each strip, 2 lines ahead of it (the handler writes the scroll 301
+cycles after the Z80 takes the interrupt, as `examples/gsxlib_parallax`'s
+does, where the two lines were measured); the last two interrupts set a
+count of 255. With tile-row strips the interrupts are always 8 lines apart
+or more. N strips cost N + 1 interrupts a frame.
+
+Still yours: the window stays vertically locked (section 4); keep it 8 px
+short of the map's right edge (section 3); and the strips' rows must be
+periodic (section 3), which an editor that exports the table checks.
+
+**Its own ISR (optional).** SMSlib's ISR saves every register round the call
+to the handler: 383 cycles an interrupt. Link `crt0_strips.rel` in place of
+`crt0_sms.rel` and the IRQ vector goes to `GSL_stripsISR`, which takes the
+strips' line interrupts itself - the scroll written at the very same cycle,
+so the strips' edges don't move - for 339 cycles, and hands every other
+interrupt (the VBlank's, or any while the strips are paused) to `SMS_isr`
+untouched, for 61 cycles more on the VBlank's. It tells them apart by the V
+counter, which reading leaves the VDP's flags alone: so don't keep
+interrupts disabled past the end of a VBlank while the strips run - pause
+them first.
+
+**Sizes**: 733 bytes of code and 375 of RAM (the step table, 8 × 17 words,
+is most of it).
+

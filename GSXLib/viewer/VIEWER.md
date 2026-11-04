@@ -19,8 +19,14 @@ matching the current project:
 
 The viewer scrolls the map with the D-Pad (button 1 = 8px/frame turbo), hides
 the leftmost column, and shows a diagnostic screen if the ROM is unpatched,
-the data version is unknown, the metatile size doesn't match the template, or
-the map exceeds the RAM budget.
+the data version is unknown, the metatile size doesn't match the template,
+the map exceeds the RAM budget, or the strip table is bad.
+
+With a **strip table** (data version 3, [PARALLAX.md](../PARALLAX.md) §5) the
+viewer scrolls the screen's strips each their own way with GSXStrips, as the
+game's line interrupt would: the window then stays at the top of the map
+(strips are rows of the screen) and stops 8 px short of its right edge
+(PARALLAX.md §3).
 
 ---
 
@@ -36,7 +42,8 @@ what the editor already exports.
 | `0xC010` | 16 | **BG palette** (pad with 0 if fewer colors) | BG palette |
 | `0xC020` | 16 | **sprite palette** (pad with 0 if fewer colors) | sprite palette |
 | `0xC030` | `tiles_size` | **tiles** (raw 4bpp planar, ≤ 14336 bytes = 448 tiles) | tiles |
-| `0xC030 + tiles_size` | ≤ 4109 | **scrolltable** (13-byte header + map body) | — |
+| `0xC030 + tiles_size` | ≤ 4109 | **scrolltable** (13-byte header + map body) | strip table (optional) |
+| after the scrolltable | ≤ 33 | **strip table** (optional, PARALLAX.md §5) | — |
 
 The sprite palette fills CRAM colors 16-31, which background tiles select with
 nametable bit 11 (the palette-select bit) — the second palette of a
@@ -48,10 +55,11 @@ Descriptor layout (16 bytes at `0xC000`):
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic: ASCII `GSXV` |
-| 4 | 1 | data version: `2` (v1 ROMs — 16-byte palette slot, tiles at `0xC020` — are rejected by v2 viewers) |
+| 4 | 1 | data version: `3` (v3 viewers also read `2`, which has no flags; v1 ROMs — 16-byte palette slot, tiles at `0xC020` — are rejected) |
 | 5 | 1 | background type: `1` = raw tilemap, `2` / `4` / `8` = metatile size in tiles (must match the template) |
 | 6 | 2 | `tiles_size` in bytes, little-endian |
-| 8 | 8 | reserved, write 0 |
+| 8 | 1 | flags: bit 0 = a strip table follows the map data (the scrolltable; for the raw template, the tiles); bit 1 = keep the window at the top of the map (no vertical scroll — for a map padded below to the minimum height, say). The other bits 0 |
+| 9 | 7 | reserved, write 0 |
 
 **Raw tilemap format** (for `gsxlib_viewer_raw.sms`, patched at `0x8000`):
 a 4-byte header — width and height **in tiles**, little-endian words — followed
@@ -78,13 +86,22 @@ Recommended hygiene: zero-fill both 16 KiB banks before writing the blobs
   minimum map size 17×14 (MT2) / 9×7 (MT4) / 5×4 (MT8) metatiles,
   OptionByte size code matching the chosen template
 * metatile definitions: `size word == file length`, multiple of 8/32/128, ≤ 16384
-* combined: `48 + tiles_size + scrolltable_size ≤ 16384`
+* strip table (when there is one): 1 to 8 strips, `1 + 4 × count == length`,
+  the first strip on row 0, each next one on a lower row, all above row 24,
+  modes 0, 1 or 2 — what `GSL_stripsInit` accepts
+* combined: `48 + tiles_size + scrolltable_size + strip_table_size ≤ 16384`
+
+A map shorter than the minimum height but at least one screen tall — a stage
+that only scrolls sideways — can be shown all the same: repeat its last row of
+metatiles down to the minimum (the header's body size, height and height in
+pixels follow; the vertical addition depends on the width alone) and set flag
+bit 1, so that the repeats never show.
 
 For the **raw** template, replace the scrolltable/definitions checks with:
 
 * tilemap: `4 + width*height*2 == file length`, ≤ 16384 bytes,
   width ≥ 32 and height ≥ 24 (at least one screen)
-* combined: `48 + tiles_size ≤ 16384` (the tilemap has its own bank)
+* combined: `48 + tiles_size + strip_table_size ≤ 16384` (the tilemap has its own bank)
 
 `patch_rom.py` in this folder is the **reference implementation** of the
 patcher including all these checks — keep the C# port in sync with it.
@@ -98,7 +115,7 @@ static class ViewerRom
 
     public static void Patch(string templatePath, string outputPath, int metatileSize,
                              byte[] tiles, byte[] palette, byte[] spritePalette,
-                             byte[] scrolltable, byte[] defs)
+                             byte[] scrolltable, byte[] defs, byte[]? strips, bool lockY)
     {
         var rom = File.ReadAllBytes(templatePath);
         // ... run the validations of section 2 here ...
@@ -110,15 +127,17 @@ static class ViewerRom
 
         rom[Bank3 + 0] = (byte)'G'; rom[Bank3 + 1] = (byte)'S';
         rom[Bank3 + 2] = (byte)'X'; rom[Bank3 + 3] = (byte)'V';
-        rom[Bank3 + 4] = 2;
+        rom[Bank3 + 4] = 3;
         rom[Bank3 + 5] = (byte)metatileSize;
         rom[Bank3 + 6] = (byte)(tiles.Length & 0xFF);
         rom[Bank3 + 7] = (byte)(tiles.Length >> 8);
+        rom[Bank3 + 8] = (byte)((strips != null ? 1 : 0) | (lockY ? 2 : 0));
 
         palette.CopyTo(rom, Bank3 + 0x10);          // pre-padded to 16 bytes
         spritePalette.CopyTo(rom, Bank3 + 0x20);    // pre-padded to 16 bytes
         tiles.CopyTo(rom, Bank3 + 0x30);
         scrolltable.CopyTo(rom, Bank3 + 0x30 + tiles.Length);
+        strips?.CopyTo(rom, Bank3 + 0x30 + tiles.Length + scrolltable.Length);
 
         File.WriteAllBytes(outputPath, rom);
     }
@@ -177,7 +196,8 @@ python patch_rom.py gsxlib_viewer_mt4.sms preview_test_mt4.sms --mt 4 \
 ```
 
 (`--sprite-palette sprite_palette.bin` is optional in both pipelines: omit it
-and nametable entries with bit 11 set render black, like unpatched CRAM.)
+and nametable entries with bit 11 set render black, like unpatched CRAM.
+`--strips strips.bin` adds a strip table, and `--lock-y` sets flag bit 1.)
 
 `preview_test_mt4.sms` must show the same background as
 `examples/gsxlib_scroll/gsxlib_scroll_mt4.sms`. Running an **unpatched**
