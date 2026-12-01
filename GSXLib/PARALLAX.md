@@ -52,12 +52,16 @@ them, shifted by their own offset — which leads to the golden rule below.
 * **X only.** The VDP samples the X scroll (reg 8) every scanline, but the
   Y scroll (reg 9) is latched once per frame: strips cannot move vertically
   relative to each other. This is the machine, not the library.
-* **Latency/jitter**: the ISR takes ~100 cycles (≈ half a scanline) before
-  the handler runs, plus the jitter of the interrupted instruction. Fire one
-  line early and keep strip boundaries on visually quiet edges.
-* **Count**: each boundary costs one IRQ (~150 cycles total). Up to ~16
-  strips is still negligible CPU; keep boundaries at least 2 scanlines
-  apart. This spec caps the export at **8 strips** — plenty in practice.
+* **Latency** (measured on a Master System 2 and in Emulicious with
+  `examples/gsxlib_line_timing`): a scroll written within **~224 cycles**
+  of the Z80 starting to take a line interrupt shows from the **next**
+  line; written from ~227 to ~447 cycles in, from the line after that. The
+  instruction the interrupt lands on delays it by up to ~23 cycles. SMSlib's
+  ISR reaches a C handler ~300 cycles in - two lines; GSXStrips' handlers
+  write 63 cycles in - the next line.
+* **Count**: each boundary costs one IRQ. GSXStrips runs up to 128 a frame:
+  version 1 tables cap the export at **8 tile-row strips**, version 2 ones
+  at 16 strips starting on any line, and per-line strips (section 6).
 * Boundaries can be any scanline, but **8px (tile row) alignment** is
   recommended so content seams coincide with tile edges.
 
@@ -129,7 +133,9 @@ void lineHandler (void) {
 **Counter mechanics** (empirically verified on Emulicious): a boundary
 becomes *effective* about **two lines after** the counter underflow — the
 IRQ is raised at the underflow, but the ISR dispatch plus handler latency
-land the scroll write past the next line's latch point. And VDP reg 10 is
+land the scroll write past the next line's latch point. (That is SMSlib's
+ISR and a C handler. The latch comes ~224 cycles after the interrupt: a
+handler that writes sooner makes it the next line - GSXStrips' do.) And VDP reg 10 is
 copied into the counter on **every line outside the active area** and at
 **every underflow** — so the value present at an underflow sets the *next*
 interval, not the current one. Consequences:
@@ -165,6 +171,40 @@ a static HUD bar is mode 0, speed 0.
 Editor validations: ascending unique boundaries, exactly one playfield
 strip, ≤ 8 strips, and the periodicity check of §3 on every non-playfield
 strip.
+
+### Version 2
+
+Strips on any line, and **per-line strips**: a gradient of speeds from a
+strip's first line to its last, a wave, or both, a value every line or
+every 2. A version 2 table starts with `0xF2` (a version 1 table starts with
+its strip count, 1..8, so the two can't be confused); the rest is strips of
+4 to 12 bytes:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | byte | `0xF2`: version 2 |
+| 1 | byte | strip count N (1..16) |
+| | byte | `line`: the strip's first scanline; entry 0 must be 0; strictly ascending, below 192 |
+| | byte | `flags`: bits 0-1 the mode (as version 1); bit 2 `GRADIENT`; bit 3 `WAVE`; bit 4 `HALF` (a value every 2 lines); bits 5-7 0 |
+| | word | `speed`, signed 8.8 (as version 1) — with `GRADIENT`, the strip's first line's |
+| | word | `GRADIENT`: `end_speed`, signed 8.8 — the strip's last line's, in the same mode; the lines between in proportion |
+| | byte | `WAVE`: `amplitude`, px, 1..31 |
+| | byte | `WAVE`: `wavelength`, lines a cycle, 2 or more |
+| | word | `WAVE`: `crest_speed`, signed 8.8 lines a frame the crests move down (negative: up) |
+
+A strip with `GRADIENT` or `WAVE` takes a value every line (every 2 with
+`HALF`): its line's position - the first line's and the last line's in
+proportion, both exact - and, with `WAVE`, plus `amplitude` × sin(2π (line
+− crest_speed × frames) / wavelength) px, the line counted from the strip's
+first. Each mode applies throughout: a gradient of camera factors (layers
+that drift apart as the camera moves), of speeds of their own (flow), or of
+speeds over the stage; `end_speed` 0x0100 in mode 0, or 0 in mode 2, ends the
+strip moving as the stage (the playfield) does.
+
+Editor validations, beyond version 1's: ≤ 16 strips; ≤ 128 line
+interrupts — one for each line the scroll changes on below line 0: a
+strip's first, and each of a per-line strip's values; ≤ 8 gradients and
+≤ 2 waves.
 
 ## 6. Per-line effects (the strip model's limit case)
 
@@ -267,13 +307,26 @@ For the true 1-scanline limit, `examples/gsxlib_layers_1px` rebuilds the
 layered-parallax pattern as 32 one-line strips with the zero-jitter HALT
 method (custom crt0 + minimal ISR, one HALT-locked write per scanline).
 
+**An interrupt every line, no help from the main loop.** Once the latch was
+measured (`examples/gsxlib_line_timing`: a write within ~224 cycles of the
+interrupt shows from the next line), a third way beat both: an interrupt on
+every line with a handler short enough to leave the main loop half of it -
+the IRQ vector dispatching through the shadow registers straight to it,
+which writes the line's value 63 cycles in, 116 cycles in all. It stays on
+the line with a game's main loop running (up to ~20 cycles of delay before
+the interrupt is taken, 140 to spare), and costs half of what HALT or a
+cycle-counted loop keep the CPU for: 6.4% of the frame for 32 lines, against
+~12.5%. GSXStrips (section 7) runs per-line strips from a version 2 table
+that way: gradients and waves, a value every line or every 2.
+
 ## 7. The strips runtime (GSXStrips)
 
 `GSXStrips.lib` (`src/GSXStrips.c`, `GSXStrips.h`) runs a section 5 strip
-table as it comes from the editor: tile-row strips, modes 0, 1 and 2. It is a
-library, so a game links only what it calls; it uses SMSlib for the line
-interrupt and knows nothing of the scroll engine but the window's x, so it
-works over GSXLib's maps (any metatile size) and over any other scroller
+table as it comes from the editor, either version: tile-row strips, strips
+on any line, and per-line strips - gradients and waves, a value every line
+or every 2 - in modes 0, 1 and 2. It is a library, so a game links only what
+it calls, and it knows nothing of the scroll engine but the window's x, so
+it works over GSXLib's maps (any metatile size) and over any other scroller
 that writes its columns aligned to the playfield scroll.
 
 ```c
@@ -292,37 +345,71 @@ for (;;) {
 
 | Call | When | What |
 |---|---|---|
-| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS` or `_BAD_MODE`), works out each strip's factor and drift, a step table for window moves of -8..+8 px and the line counter's schedule, and installs its line handler. A single strip (the playfield alone) runs nothing. |
-| `GSL_stripsUpdate(x)` | once a frame, after the frame's `GSL_scroll` | moves the strips on to the window's new x (and the drifting ones by a frame) into the table the next VBlank shows; a move over 8 px is a jump (a product per strip) |
-| `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled | hands that table to the line interrupt, writes the top strip's scroll, starts the counter |
-| `GSL_stripsPause()` | before any VDP access outside the VBlank (`GSL_refreshVDP`...) | the line interrupt off until the next `GSL_stripsVBlank`: its register writes would send those writes elsewhere |
+| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS`, `_BAD_MODE`, `_BAD_WAVE`, `_TOO_MANY` or `_NO_ISR`), works out each strip's steps for window moves of -8..+8 px, the line counter's chain, and a program that fills a frame's values. A table whose scroll never changes below line 0 (the playfield alone) runs nothing. |
+| `GSL_stripsTableSize(table)` | anywhere | the bytes a table takes, either version: to copy one |
+| `GSL_stripsUpdate(x)` | once a frame, after the frame's `GSL_scroll` | moves the strips on to the window's new x (and the drifting ones and the waves by a frame) into the table the next VBlank shows; a move over 8 px is a jump, the whole way from the x before (both 0..65535), so the strips at an x are the same however the window got there - init's first update is a jump from 0 |
+| `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled - strips or not | hands that table to the line interrupt, writes the top strip's scroll, starts the counter; with nothing to run, puts the dispatch back on `SMS_isr` |
+| `GSL_stripsPause()` | before any VDP access outside the VBlank (`GSL_refreshVDP`...); after aPLib or MBMlib | the line interrupt off until the next `GSL_stripsVBlank` - its register writes would send those writes elsewhere - and the dispatch back on `SMS_isr` |
+
+**Link `crt0_strips.rel` in place of `crt0_sms.rel`.** Its IRQ vector
+dispatches through the shadow registers - `ex af,af' : exx : jp (hl)`, HL'
+holding the handler - so an interrupt reaches the strips' handler with a
+whole set of registers of its own and nothing to save: the scroll is written
+63 cycles in (98 the frame's first), and an interrupt costs 116 cycles, 230
+where it sets the line counter's count, the frame's first 35 more. Every
+other interrupt - the VBlank's, and any while no strip's line is due - goes
+to `SMS_isr` untouched, 20 cycles later than through `crt0_sms`.
+`GSL_stripsInit` returns `GSL_STRIPS_NO_ISR` if the crt0 isn't there.
+**Nothing else may use the shadow registers** (`exx`, `ex af,af'`) with
+interrupts enabled: every interrupt jumps to HL', strips or not. GSXLib's
+`GSL_VBlank` works with them, in the VBlank, and puts them back as they were;
+`GSL_stripsVBlank` sets them up for the frame's chain, or, with nothing to
+run, puts the dispatch back on `SMS_isr` - call it every VBlank, strips or
+not, right after `GSL_VBlank`. SMSlib's aPLib decompressor and MBMlib use
+them and don't put them back: run those with interrupts disabled, and call
+`GSL_stripsPause()` after them, before interrupts come back on. GSLib's
+`GSL_VBlank` (the original GSLib's) doesn't put them back either: with it,
+`GSL_stripsVBlank` straight after is a must. SDCC's code, its runtime
+library, SMSlib's other functions and PSGlib don't use them.
 
 The synchronization rule of section 4 holds by construction: the update
 fills a second table during the frame, from the x `GSL_VBlank` will put on
-the screen, and `GSL_stripsVBlank` swaps it in. The schedule is section 4's:
-the VBlank's count runs out twice - at `first` and `2 × first + 1`, `first`
-= min(3, (line - 3) / 2) for the first strip below the top one - then once
-for each strip, 2 lines ahead of it (the handler writes the scroll 301
-cycles after the Z80 takes the interrupt, as `examples/gsxlib_parallax`'s
-does, where the two lines were measured); the last two interrupts set a
-count of 255. With tile-row strips the interrupts are always 8 lines apart
-or more. N strips cost N + 1 interrupts a frame.
+the screen, and `GSL_stripsVBlank` swaps it in. The chain: a line interrupt
+the line before each line the scroll changes on (a strip's first, each of a
+per-line strip's values), each writing its value 63 cycles in - the next
+line, measured. The VBlank's count runs out twice to start the chain, on R
+and 2R + 1 (the most R that fits before the first change; dummies that write
+the scroll already showing); each interrupt sets the count the run-out after
+next reloads with - only where it changes, so a run of lines is all short
+interrupts - and the last two set 255. A strip can start on any line from 1
+on.
+
+**What it costs a frame** (`examples/gsxlib_strips_test`, measured with
+ONIKIRI's smsprof):
+
+| | Line interrupts | `GSL_stripsUpdate`, moving |
+|---|---|---|
+| a strip | 116 cycles (230 where the count changes) | ~80 to step it on, ~53 to fill (~95 by the program, in a table with gradients or waves) |
+| a per-line strip, per value | 116 | 61 a gradient's, 83 a wave's; ~600 a gradient besides |
+| a jump of the window | — | ~400 to ~750 cycles a strip (a factor of 0 or 1:1, next to none), up to ~9,000 a gradient (the longer the move, the more) |
+
+So a version 1 table of 4 strips costs ~1,100 cycles of interrupts and
+~1,200 of update a frame; 32 lines of a gradient at a value a line, ~4,100
+and ~3,300 (12.4% of the frame together), half that every 2 lines. With the
+window still and nothing drifting, the update costs nothing once both tables
+are filled. A jump is another matter: ~3,000 cycles for 4 strips, but up to
+~80,000 with 16 strips and 8 gradients, more than a frame - jump with the
+screen off or blanked, or the VBlanks the frame misses show the strips
+wrong. Mind the frame a jump lands on: a game that draws the screen afresh
+(GSL_refreshVDP) and turns it back on in the same frame has that frame's
+logic and the jump to fit in what is left of it.
 
 Still yours: the window stays vertically locked (section 4); keep it 8 px
 short of the map's right edge (section 3); and the strips' rows must be
 periodic (section 3), which an editor that exports the table checks.
 
-**Its own ISR (optional).** SMSlib's ISR saves every register round the call
-to the handler: 383 cycles an interrupt. Link `crt0_strips.rel` in place of
-`crt0_sms.rel` and the IRQ vector goes to `GSL_stripsISR`, which takes the
-strips' line interrupts itself - the scroll written at the very same cycle,
-so the strips' edges don't move - for 339 cycles, and hands every other
-interrupt (the VBlank's, or any while the strips are paused) to `SMS_isr`
-untouched, for 61 cycles more on the VBlank's. It tells them apart by the V
-counter, which reading leaves the VDP's flags alone: so don't keep
-interrupts disabled past the end of a VBlank while the strips run - pause
-them first.
-
-**Sizes**: 733 bytes of code and 375 of RAM (the step table, 8 × 17 words,
-is most of it).
-
+**Sizes**: ~2.3 KB of code, all of it assembly, init too (none of SDCC's
+runtime library), and ~2.4 KB of RAM: up to 128 interrupts' values, twice,
+and the counts they set (0.5 KB); each strip's and each gradient's steps for
+each move of the window, for 16 strips and 8 gradients (1.2 KB); two waves'
+tables of 256 px (0.5 KB).

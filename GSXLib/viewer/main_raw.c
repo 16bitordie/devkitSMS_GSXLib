@@ -12,9 +12,10 @@
  * column/row is rewritten when an 8px boundary is crossed.
  *
  * Use the D-Pad to scroll around (hold button 1 for 8px/frame turbo).
- * With a strip table (data version 3) the screen's strips scroll each
- * their own way (GSXStrips, PARALLAX.md): the window then stays at the
- * top of the map, and 8 px short of its right edge.
+ * With a strip table (data version 3; the table either version, PARALLAX.md
+ * section 5) the screen's strips scroll each their own way (GSXStrips): the
+ * window then stays at the top of the map, and 8 px short of its right
+ * edge. Linked with crt0_strips (the strips' interrupt dispatch).
  */
 
 #include "SMSlib.h"
@@ -30,8 +31,6 @@
 #define MAP_HEADER          ((const unsigned char *)0x8000)
 #define MAP_ENTRIES         ((const unsigned int *)0x8004)
 
-#define STRIPS_RAM_MAX      (1 + 4 * GSL_STRIPS_MAX)
-
 /* descriptor byte 8 (data version 3) */
 #define FLAG_STRIPS         0x01    /* a strip table follows the tiles */
 #define FLAG_LOCK_Y         0x02    /* the window stays at the top of the map */
@@ -43,7 +42,12 @@
 unsigned int mapW, mapH;            /* map size, in tiles */
 unsigned int x, y;                  /* window position, in map pixels */
 unsigned char y224;                 /* y modulo 224 (the nametable height) */
-unsigned char strips_ram[STRIPS_RAM_MAX];
+unsigned char strips_answer;        /* GSL_stripsInit's (and for headless checks) */
+
+/* what GSL_stripsInit's answers mean */
+static const unsigned char *const strips_errors[] = {
+  "", "STRIPS: BAD COUNT", "STRIPS: BAD LINES", "STRIPS: BAD MODE OR FLAG",
+  "STRIPS: BAD WAVE", "STRIPS: TOO MANY", "STRIPS: NO CRT0_STRIPS"};
 
 /* the column coming in: read from the map during the active display, written
    in the VBlank in one go - written a tile at a time it ran past the VBlank,
@@ -57,6 +61,14 @@ void fatal (const unsigned char *msg)
   SMS_printatXY(2, 10, "GSXLIB VIEWER RAW");
   SMS_printatXY(2, 12, msg);
   for (;;) ;
+}
+
+/* the strips run: there is a strip below the playfield's, or the
+   playfield's has a value a line (a gradient or a wave, version 2) */
+unsigned char stripsRun (const unsigned char *t)
+{
+  if (t[0] != GSL_STRIPS_V2) return t[0] > 1;
+  return t[1] > 1 || (t[3] & (GSL_STRIP_GRADIENT | GSL_STRIP_WAVE));
 }
 
 /* read map column c, for nametable column c mod 32 (rows of the current
@@ -117,7 +129,7 @@ void writeRow (unsigned int r)
 void main (void)
 {
   unsigned int ks, pos, room, tiles_size, oldcx, oldcy, r, i, margin;
-  unsigned char flags, lockY;
+  unsigned char flags, lockY, run = 0;
   signed char dx, dy, speed;
   const unsigned char *src;
 
@@ -142,12 +154,16 @@ void main (void)
   SMS_loadSpritePalette(BANK3_SPR_PALETTE);
   SMS_loadTiles(BANK3_TILES, 0, tiles_size);
 
-  /* the strip table after the tiles, to RAM: bank 3 goes now */
+  /* the strip table after the tiles, set up now, while bank 3 is mapped
+     (GSL_stripsInit reads it then only), with the window at x 0: scrolled
+     from the line interrupt from the first VBlank on. The playfield alone
+     runs nothing */
   if (flags & FLAG_STRIPS) {
     src = BANK3_TILES + tiles_size;
-    if (src[0] == 0 || src[0] > GSL_STRIPS_MAX)
-      fatal("BAD STRIP TABLE");
-    for (i = 0; i < 1 + 4 * src[0]; i++) strips_ram[i] = src[i];
+    strips_answer = GSL_stripsInit(src, 0);
+    if (strips_answer != GSL_STRIPS_OK)
+      fatal(strips_errors[strips_answer]);
+    run = stripsRun(src);
   }
 
   /* from now on the tilemap stays mapped in slot 2 */
@@ -167,18 +183,8 @@ void main (void)
   SMS_setBGScrollX(0);
   SMS_setBGScrollY(0);
 
-  /* the strips, scrolled from the line interrupt from the first VBlank on;
-     a table with a single strip is the playfield alone */
-  margin = 0;
-  lockY = (flags & FLAG_LOCK_Y) != 0;
-  if (flags & FLAG_STRIPS) {
-    if (GSL_stripsInit(strips_ram, 0) != GSL_STRIPS_OK)
-      fatal("BAD STRIP TABLE");
-    if (strips_ram[0] > 1) {
-      margin = STRIPS_MARGIN;
-      lockY = 1;
-    }
-  }
+  margin = run ? STRIPS_MARGIN : 0;
+  lockY = run || (flags & FLAG_LOCK_Y);
 
   /* hide the leftmost column, where the incoming tiles appear */
   SMS_VDPturnOnFeature(VDPFEATURE_HIDEFIRSTCOL);

@@ -4,7 +4,6 @@ DEVKITSMS_BASE=../../
 SMSLIB_BASE=$(DEVKITSMS_BASE)/SMSlib
 SMSLIB_INCDIR=$(SMSLIB_BASE)/src
 PEEP_RULES=$(SMSLIB_BASE)/src/peep-rules.txt
-CRT0=$(DEVKITSMS_BASE)/crt0/crt0_sms.rel
 # Use the locally compiled SMSlib: the distributed lib predates the SDCC 4.2+ calling
 # convention and no longer links (conflicting sdcccall options). GSXLib modules are fine
 # either way. (Keep comments on their own line: trailing comments leave the padding
@@ -14,8 +13,11 @@ SMSLIB_LIB=$(SMSLIB_BASE)/src/SMSlib.lib
 GSXLIB_INCDIR=../src
 GSXLIB_DIR=..
 #GSXLIB_DIR=../src
-# The strips runtime (data version 3's strip table), from GSXLib/src's Makefile.
+# The strips runtime (data version 3's strip table), from GSXLib/src's Makefile,
+# and its crt0: devkitSMS's crt0_sms with the IRQ vector on the strips' dispatch
+# through the shadow registers (GSL_stripsInit refuses to run without it).
 GSXSTRIPS_LIB=$(GSXLIB_DIR)/GSXStrips.lib
+CRT0=$(GSXLIB_DIR)/crt0_strips.rel
 
 CFLAGS=-mz80 -I$(SMSLIB_INCDIR) -I$(GSXLIB_INCDIR) --peep-file $(PEEP_RULES)
 # bank 2 = metatile definitions, bank 3 = descriptor/palette/tiles/scrolltable

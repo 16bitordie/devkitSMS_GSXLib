@@ -41,7 +41,9 @@ void GSL_scroll (signed char x, signed char y) __sdcccall(0);
 
 /* write the pending updates (rows/columns/metatiles and the
    hardware scroll registers) to the VDP. *Not* active display safe:
-   call this as soon as the vertical blanking period begins */
+   call this as soon as the vertical blanking period begins. It works
+   with the shadow registers, and puts them back as they were (GSXStrips
+   dispatches its interrupts through them) */
 void GSL_VBlank (void);
 
 /* retrieve the address (inside the scrolltable) of the metatile

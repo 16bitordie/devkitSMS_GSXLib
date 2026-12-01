@@ -20,13 +20,17 @@ matching the current project:
 The viewer scrolls the map with the D-Pad (button 1 = 8px/frame turbo), hides
 the leftmost column, and shows a diagnostic screen if the ROM is unpatched,
 the data version is unknown, the metatile size doesn't match the template,
-the map exceeds the RAM budget, or the strip table is bad.
+the map exceeds the RAM budget, or `GSL_stripsInit` refuses the strip table
+(the screen says why: `STRIPS: BAD COUNT`, `BAD LINES`, `BAD MODE OR FLAG`,
+`BAD WAVE`, `TOO MANY`).
 
-With a **strip table** (data version 3, [PARALLAX.md](../PARALLAX.md) §5) the
-viewer scrolls the screen's strips each their own way with GSXStrips, as the
-game's line interrupt would: the window then stays at the top of the map
-(strips are rows of the screen) and stops 8 px short of its right edge
-(PARALLAX.md §3).
+With a **strip table** (data version 3; the table either version,
+[PARALLAX.md](../PARALLAX.md) §5) the viewer scrolls the screen's strips each
+their own way with GSXStrips, as the game's line interrupt would - strips on
+any line, gradients, waves, a value every line or every 2 - and, when they
+run, keeps the window at the top of the map (strips are rows of the screen)
+and 8 px short of its right edge (PARALLAX.md §3). The templates link
+`crt0_strips.rel`, the strips' interrupt dispatch.
 
 ---
 
@@ -43,7 +47,7 @@ what the editor already exports.
 | `0xC020` | 16 | **sprite palette** (pad with 0 if fewer colors) | sprite palette |
 | `0xC030` | `tiles_size` | **tiles** (raw 4bpp planar, ≤ 14336 bytes = 448 tiles) | tiles |
 | `0xC030 + tiles_size` | ≤ 4109 | **scrolltable** (13-byte header + map body) | strip table (optional) |
-| after the scrolltable | ≤ 33 | **strip table** (optional, PARALLAX.md §5) | — |
+| after the scrolltable | ≤ 162 | **strip table** (optional, either version, PARALLAX.md §5) | — |
 
 The sprite palette fills CRAM colors 16-31, which background tiles select with
 nametable bit 11 (the palette-select bit) — the second palette of a
@@ -86,9 +90,16 @@ Recommended hygiene: zero-fill both 16 KiB banks before writing the blobs
   minimum map size 17×14 (MT2) / 9×7 (MT4) / 5×4 (MT8) metatiles,
   OptionByte size code matching the chosen template
 * metatile definitions: `size word == file length`, multiple of 8/32/128, ≤ 16384
-* strip table (when there is one): 1 to 8 strips, `1 + 4 × count == length`,
-  the first strip on row 0, each next one on a lower row, all above row 24,
-  modes 0, 1 or 2 — what `GSL_stripsInit` accepts
+* strip table (when there is one): what `GSL_stripsInit` accepts, in its
+  order — version 1: 1 to 8 strips of 4 bytes, rows; version 2 (first byte
+  `0xF2`): 1 to 16 strips, each 4 bytes plus what its flags add (2 for a
+  gradient, 4 for a wave), lines; its length what its strips make; the first
+  strip on line 0, each next one lower, all above line 192 (row 24); modes 0,
+  1 or 2 and no flag that doesn't exist (version 1: none at all); waves of 1
+  to 31 px, 2 lines long or more, 2 at the most; then 128 line interrupts at
+  the most (one for each line the scroll changes on, line 0 aside: a strip's
+  first, each of a gradient's or wave's values) and 8 gradients (of 2 values
+  or more). `strip_table()` in `patch_rom.py` is the reference
 * combined: `48 + tiles_size + scrolltable_size + strip_table_size ≤ 16384`
 
 A map shorter than the minimum height but at least one screen tall — a stage
@@ -183,6 +194,10 @@ Only needed when the viewer program itself changes (the editor never does this):
 cd GSXLib/viewer
 make            (or mingw32-make on Windows; SDCC + ihx2sms required)
 ```
+
+They link GSXLib's distributed modules (`GSXLib_MT*.rel`, `GSXStrips.lib`,
+`crt0_strips.rel` in `GSXLib/`): rebuild those in `GSXLib/src` and copy them
+up first when GSXLib changes.
 
 ## 5. Testing the pipeline
 

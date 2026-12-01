@@ -11,9 +11,10 @@
  *              [+ strip table] (init-only)
  *
  * Use the D-Pad to scroll around (hold button 1 for 8px/frame turbo).
- * With a strip table (data version 3) the screen's strips scroll each
- * their own way (GSXStrips, PARALLAX.md): the window then stays at the
- * top of the map, and 8 px short of its right edge.
+ * With a strip table (data version 3; the table either version, PARALLAX.md
+ * section 5) the screen's strips scroll each their own way (GSXStrips): the
+ * window then stays at the top of the map, and 8 px short of its right
+ * edge. Linked with crt0_strips (the strips' interrupt dispatch).
  */
 
 #include "SMSlib.h"
@@ -37,7 +38,6 @@
 #define METATILE_DEFS       ((void *)0x8000)
 
 #define SCROLLTABLE_RAM_MAX 4109    /* 13-byte header + up to 4096 map cells */
-#define STRIPS_RAM_MAX      (1 + 4 * GSL_STRIPS_MAX)
 
 /* descriptor byte 8 (data version 3) */
 #define FLAG_STRIPS         0x01    /* a strip table follows the scrolltable */
@@ -48,7 +48,12 @@
 #define STRIPS_MARGIN   8           /* PARALLAX.md section 3 */
 
 unsigned char scrolltable_ram[SCROLLTABLE_RAM_MAX];
-unsigned char strips_ram[STRIPS_RAM_MAX];
+unsigned char strips_answer;        /* GSL_stripsInit's (and for headless checks) */
+
+/* what GSL_stripsInit's answers mean */
+static const unsigned char *const strips_errors[] = {
+  "", "STRIPS: BAD COUNT", "STRIPS: BAD LINES", "STRIPS: BAD MODE OR FLAG",
+  "STRIPS: BAD WAVE", "STRIPS: TOO MANY", "STRIPS: NO CRT0_STRIPS"};
 
 void fatal (const unsigned char *msg)
 {
@@ -58,10 +63,18 @@ void fatal (const unsigned char *msg)
   for (;;) ;
 }
 
+/* the strips run: there is a strip below the playfield's, or the
+   playfield's has a value a line (a gradient or a wave, version 2) */
+unsigned char stripsRun (const unsigned char *t)
+{
+  if (t[0] != GSL_STRIPS_V2) return t[0] > 1;
+  return t[1] > 1 || (t[3] & (GSL_STRIP_GRADIENT | GSL_STRIP_WAVE));
+}
+
 void main (void)
 {
   unsigned int ks, pos, room, tiles_size, st_size, i, margin;
-  unsigned char flags, lockY;
+  unsigned char flags, lockY, run = 0;
   signed char dx, dy, speed;
   const unsigned char *src;
 
@@ -94,12 +107,16 @@ void main (void)
     fatal("SCROLLTABLE TOO BIG");
   for (i = 0; i < st_size; i++) scrolltable_ram[i] = src[i];
 
-  /* and the strip table after it, to RAM too: bank 3 goes now */
+  /* and the strip table after it, set up now, while bank 3 is mapped
+     (GSL_stripsInit reads it then only), with the window at x 0: scrolled
+     from the line interrupt from the first VBlank on. The playfield alone
+     runs nothing */
   if (flags & FLAG_STRIPS) {
     src += st_size;
-    if (src[0] == 0 || src[0] > GSL_STRIPS_MAX)
-      fatal("BAD STRIP TABLE");
-    for (i = 0; i < 1 + 4 * src[0]; i++) strips_ram[i] = src[i];
+    strips_answer = GSL_stripsInit(src, 0);
+    if (strips_answer != GSL_STRIPS_OK)
+      fatal(strips_errors[strips_answer]);
+    run = stripsRun(src);
   }
 
   /* from now on the metatile definitions stay mapped in slot 2 */
@@ -109,18 +126,8 @@ void main (void)
   GSL_positionWindow(0, 0);
   GSL_refreshVDP();
 
-  /* the strips, scrolled from the line interrupt from the first VBlank on;
-     a table with a single strip is the playfield alone */
-  margin = 0;
-  lockY = (flags & FLAG_LOCK_Y) != 0;
-  if (flags & FLAG_STRIPS) {
-    if (GSL_stripsInit(strips_ram, 0) != GSL_STRIPS_OK)
-      fatal("BAD STRIP TABLE");
-    if (strips_ram[0] > 1) {
-      margin = STRIPS_MARGIN;
-      lockY = 1;
-    }
-  }
+  margin = run ? STRIPS_MARGIN : 0;
+  lockY = run || (flags & FLAG_LOCK_Y);
 
   /* hide the leftmost column, where the incoming tiles appear */
   SMS_VDPturnOnFeature(VDPFEATURE_HIDEFIRSTCOL);

@@ -25,8 +25,9 @@ GSXStrips.rel: GSXStrips.c GSXStrips.h
 GSXStrips.lib: GSXStrips.rel
 	$(AR) r $@ $^
 
-# Optional: devkitSMS's crt0_sms with the IRQ vector on GSL_stripsISR, for a
-# game that runs strips and wants their line interrupts cheaper.
+# The strips' crt0, which a game that runs strips links in place of
+# crt0_sms.rel: devkitSMS's crt0_sms with the IRQ vector on the strips'
+# dispatch through the shadow registers (PARALLAX.md section 7).
 crt0_strips.rel: crt0_strips.s
 	$(AS) -g -o $<
 

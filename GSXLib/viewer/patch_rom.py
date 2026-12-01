@@ -20,8 +20,10 @@ usage (raw tilemap background):
 
 --sprite-palette fills CRAM 16-31, used by nametable entries with the
 palette-select bit (bit 11) set; omitted, those entries render black.
---strips is a strip table (PARALLAX.md section 5): the viewer scrolls the
-screen's strips each their own way, the window locked at the top of the map.
+--strips is a strip table, either version (PARALLAX.md section 5): the
+viewer scrolls the screen's strips each their own way, the window locked at
+the top of the map. It is checked as GSL_stripsInit checks it (strip_table
+below), limits and all.
 --lock-y keeps the window at the top without strips (a map padded below to
 the viewer's minimum height, say).
 """
@@ -36,14 +38,68 @@ FLAG_STRIPS      = 0x01            # a strip table follows the scrolltable (raw:
 FLAG_LOCK_Y      = 0x02            # the window stays at the top of the map
 TILES_MAX        = 14336           # 448 tiles (VRAM up to the nametable)
 SCROLLTABLE_MAX  = 4109            # 13-byte header + 4096 cells (viewer RAM copy)
-STRIPS_MAX       = 8               # strips in a table (GSL_STRIPS_MAX)
-SCREEN_ROWS      = 24
 MIN_MAP = {2: (17, 14), 4: (9, 7), 8: (5, 4)}     # min metatiles (w, h) per size
 BYTES_PER_DEF = {2: 8, 4: 32, 8: 128}
+
+# strip tables (GSXStrips.h)
+STRIPS_V2        = 0xF2            # a version 2 table's first byte
+STRIPS_MAX       = {1: 8, 2: 16}   # strips in a table, by version
+STRIP_MODE, STRIP_GRADIENT, STRIP_WAVE, STRIP_HALF = 0x03, 0x04, 0x08, 0x10
+IRQS_MAX         = 128             # line interrupts a frame: one per line the scroll changes on
+GRADIENTS_MAX    = 8
+WAVES_MAX        = 2
+WAVE_MAX_PX      = 31
+SCREEN_LINES     = 192
+SCREEN_ROWS      = 24
 
 def fail(msg): sys.exit(f"error: {msg}")
 
 def word(b, o): return b[o] | (b[o+1] << 8)
+
+def strip_table(t):
+    """Strip table t checked as GSL_stripsInit checks it, in its order:
+    (None, strips) if it takes it, else (what is wrong, None). An editor
+    should refuse the same tables."""
+    if len(t) < 2: return "strip table: too short", None
+    v = 2 if t[0] == STRIPS_V2 else 1
+    i = 2 if v == 2 else 1
+    n = t[i - 1]
+    if not 1 <= n <= STRIPS_MAX[v]: return f"strip table: 1 to {STRIPS_MAX[v]} strips (version {v})", None
+    strips, waves = [], 0
+    for k in range(n):
+        if len(t) < i + 4: return "strip table: shorter than its strips", None
+        if v == 1 and t[i] >= SCREEN_ROWS: return "strip table: a row past the screen", None
+        line = t[i] if v == 2 else t[i] * 8
+        flags = t[i + 1]
+        i += 4
+        if (line != 0) if k == 0 else (line <= strips[-1][0] or line >= SCREEN_LINES):
+            return "strip table: lines must start at 0 and go down the screen", None
+        known = STRIP_MODE | STRIP_GRADIENT | STRIP_WAVE | STRIP_HALF if v == 2 else STRIP_MODE
+        if flags & STRIP_MODE == 3 or flags & ~known & 0xFF:
+            return "strip table: modes are 0, 1 and 2, and a flag that doesn't exist", None
+        if flags & STRIP_GRADIENT:
+            i += 2
+        if flags & STRIP_WAVE:
+            if len(t) < i + 4: return "strip table: shorter than its strips", None
+            if not 1 <= t[i] <= WAVE_MAX_PX or t[i + 1] < 2:
+                return f"strip table: a wave of 1 to {WAVE_MAX_PX} px, 2 lines long or more", None
+            if waves == WAVES_MAX: return f"strip table: {WAVES_MAX} waves at the most", None
+            waves += 1
+            i += 4
+        strips.append((line, flags))
+    if len(t) != i: return "strip table: its size does not match its strips", None
+    irqs = gradients = 0
+    for k, (line, flags) in enumerate(strips):
+        end = strips[k + 1][0] if k + 1 < n else SCREEN_LINES
+        per_line = flags & (STRIP_GRADIENT | STRIP_WAVE)
+        step = (2 if flags & STRIP_HALF else 1) if per_line else end - line
+        values = len(range(line, end, step))
+        irqs += values - (1 if line == 0 else 0)
+        if flags & STRIP_GRADIENT and values >= 2:
+            gradients += 1
+    if irqs > IRQS_MAX: return f"strip table: {irqs} line interrupts, {IRQS_MAX} at the most", None
+    if gradients > GRADIENTS_MAX: return f"strip table: {GRADIENTS_MAX} gradients at the most", None
+    return None, n
 
 p = argparse.ArgumentParser()
 p.add_argument('template'); p.add_argument('output')
@@ -83,13 +139,8 @@ if len(tiles) == 0 or len(tiles) % 32: fail("tiles size must be a multiple of 32
 if len(tiles) > TILES_MAX: fail(f"too many tiles (max {TILES_MAX//32})")
 
 if a.strips:
-    n = strips[0] if strips else 0
-    if not 1 <= n <= STRIPS_MAX: fail(f"strip table: 1 to {STRIPS_MAX} strips")
-    if len(strips) != 1 + 4 * n: fail("strip table: its size does not match its count")
-    rows = [strips[1 + 4 * i] for i in range(n)]
-    if rows[0] != 0 or any(b <= r for r, b in zip(rows, rows[1:])) or rows[-1] >= SCREEN_ROWS:
-        fail("strip table: rows must start at 0 and go down the screen")
-    if any(strips[2 + 4 * i] > 2 for i in range(n)): fail("strip table: modes are 0, 1 and 2")
+    wrong, strip_count = strip_table(strips)
+    if wrong: fail(wrong)
 
 if raw:
     bank2_blob = open(a.tilemap, 'rb').read()
@@ -141,7 +192,7 @@ rom[o:o + len(bank3_extra)] = bank3_extra
 #  which the patched banks do not touch)
 
 open(a.output, 'wb').write(rom)
-extra = f", {strips[0]} strips" if a.strips else ""
+extra = f", {strip_count} strips" if a.strips else ""
 if raw:
     print(f"OK: {a.output} ({W}x{H} raw tiles, {len(tiles)//32} tile patterns{extra})")
 else:

@@ -1,8 +1,11 @@
 ;--------------------------------------------------------------------------
-; ***** GSXLib strips: devkitSMS crt0_sms.s with the IRQ vector pointed at
-; ***** GSL_stripsISR (GSXStrips.c), which takes the strips line interrupt
-; ***** itself and hands every other one to SMSlib SMS_isr untouched.
-; ***** Everything else is crt0_sms.s as it is.
+; ***** GSXLib strips: devkitSMS crt0_sms.s with the IRQ vector dispatching
+; ***** through the shadow registers (ex af,af' / exx / jp (hl)): HL' holds
+; ***** the handler - GSXStrips.c's, or GSL_stripsIdle, which hands the
+; ***** interrupt to SMSlib SMS_isr untouched - and is set before interrupts
+; ***** are first enabled. Nothing else may use the shadow registers while
+; ***** interrupts are on. Everything else is crt0_sms.s as it is, but the
+; ***** 'devkitSMS' string, which made room for the setup.
 ;--------------------------------------------------------------------------
 ; ***** this is a modified version aimed to SMS homebrew - sverx\2022 *****
 ;--------------------------------------------------------------------------
@@ -36,7 +39,7 @@
 
         .module crt0_strips
         .globl _main
-        .globl _GSL_stripsISR
+        .globl _GSL_stripsIdle
 
         .area _HEADER (ABS)
         .org    0                       ; Reset 00h
@@ -78,10 +81,16 @@ set_bank::                              ; set current code bank num to A
         ld (#0xfffe),a                  ; (restore caller page)
         ret
 ;--------------------------------------------------------------------------
-        .org    0x38                    ; handle IRQ: the strips line interrupt,
-        jp _GSL_stripsISR               ; or on to SMS_isr
+        .org    0x38                    ; handle IRQ: the handler HL' points to,
+        ex af, af'                      ; 25 cycles after the Z80 starts taking  '
+        exx                             ; the interrupt (GSXStrips.c checks
+        jp (hl)                         ; these three bytes are here)
 ;--------------------------------------------------------------------------
 crt0_clear_ram:
+        exx                             ; the shadow registers before any
+        ld hl,#_GSL_stripsIdle          ; interrupt: the handler SMS_isr's,
+        ld c,#0xBF                      ; C' the VDP's control port
+        exx
         ld hl,#0xc000                   ; save contents of $c000
         ld a,(hl)                       ;   before clearing RAM
         ld b,#0x00                      ; clear RAM (to value 0x00) by setting
@@ -99,8 +108,6 @@ crt0_clear_ram:
 1$:
         halt
         jr 1$
-;--------------------------------------------------------------------------
-        .ascii 'devkitSMS'              ; this is shameless
 ;--------------------------------------------------------------------------
         .org     0x66                   ; handle NMI
         jp _SMS_nmi_isr

@@ -190,11 +190,24 @@ __endasm;
 
 
 
+/* The VBlank routine works with the shadow registers: put back as they were,
+   for a game that dispatches its interrupts through them (GSXStrips with
+   crt0_strips: the next interrupt jumps to HL'). 79 cycles */
 void GSL_VBlank()
 {
 __asm
               push iy
+              exx
+              push bc
+              push de
+              push hl
+              exx
               call GSL_VBlankRoutine
+              exx
+              pop hl
+              pop de
+              pop bc
+              exx
               pop iy
 __endasm;
 }
