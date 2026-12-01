@@ -34,7 +34,7 @@ def W(v):
     return [v & 0xFF, (v >> 8) & 0xFF]
 
 
-V2, GRADIENT, WAVE, HALF = 0xF2, 0x04, 0x08, 0x10
+V2, GRADIENT, WAVE, HALF, TAPER = 0xF2, 0x04, 0x08, 0x10, 0x20
 TABLES = [
     ('v1: three bands of sky', [4, 0, 0, *W(0x0033), 2, 0, *W(0x0066), 4, 0, *W(0x009A), 6, 0, *W(0x0100)]),
     ('v1, modes 1 and 2', [4, 0, 1, *W(0x0080), 3, 2, *W(-0x0040), 5, 1, *W(-0x0120), 9, 0, *W(0x0100)]),
@@ -47,6 +47,12 @@ TABLES = [
                          150, GRADIENT | WAVE | 0, *W(0x0100), *W(0x0180), 5, 40, *W(0x0080),
                          190, 1, *W(0x0300)]),
     ('v2: one strip, a gradient', [V2, 1, 0, GRADIENT | HALF | 0, *W(0x0020), *W(0x0100)]),
+    ('v2: a lake', [V2, 2, 0, 0, *W(0x0100),
+                    168, GRADIENT | WAVE | TAPER | 0, *W(0x0100), *W(0x0180), 0, 12, *W(0x0040), 4]),
+    ('v2: tapered, and a wave', [V2, 4, 0, WAVE | TAPER | HALF | 0, *W(0x0020), 3, 30, *W(-0x0030), 0,
+                                 60, 0, *W(0x0080),
+                                 70, WAVE | 0, *W(0x0100), 2, 20, *W(0x0020),
+                                 100, 1, *W(0x0200)]),
     ('v1: the playfield alone', [1, 0, 0, *W(0x0100)]),
 ]
 REFUSED = [         # patch_rom.py must refuse them
@@ -59,6 +65,12 @@ REFUSED = [         # patch_rom.py must refuse them
     ('a v2 flag in v1', [1, 0, GRADIENT, *W(0x100)]),
     ('lines not ascending', [V2, 3, 0, 0, *W(0x100), 20, 0, *W(0x100), 20, 0, *W(0x80)]),
     ('a wave of 32 px', [V2, 2, 0, 0, *W(0x100), 50, WAVE, *W(0x100), 32, 16, *W(0x10)]),
+    ('tapered, and no wave', [V2, 2, 0, 0, *W(0x100), 50, TAPER, *W(0x100), 0]),
+    ('tapered, and no amplitude', [V2, 2, 0, 0, *W(0x100), 150, WAVE | TAPER, *W(0x100), 0, 16, *W(0x10), 0]),
+    ('tapered, to 32 px', [V2, 2, 0, 0, *W(0x100), 180, WAVE | TAPER, *W(0x100), 0, 16, *W(0x10), 32]),
+    ('tapered, over 128 values', [V2, 2, 0, 0, *W(0x100), 64, WAVE | TAPER, *W(0x100), 0, 16, *W(0x10), 1]),
+    ('tapered, past the room', [V2, 2, 0, 0, *W(0x100), 118, WAVE | TAPER, *W(0x100), 0, 16, *W(0x10), 5]),
+    ('tapered, its byte missing', [V2, 2, 0, 0, *W(0x100), 180, WAVE | TAPER, *W(0x100), 2, 16, *W(0x10)]),
     ('a byte too many', [4, 0, 0, *W(0x0033), 2, 0, *W(0x0066), 4, 0, *W(0x009A), 6, 0, *W(0x0100), 0]),
 ]
 

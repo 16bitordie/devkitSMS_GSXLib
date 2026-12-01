@@ -175,28 +175,33 @@ strip.
 ### Version 2
 
 Strips on any line, and **per-line strips**: a gradient of speeds from a
-strip's first line to its last, a wave, or both, a value every line or
-every 2. A version 2 table starts with `0xF2` (a version 1 table starts with
-its strip count, 1..8, so the two can't be confused); the rest is strips of
-4 to 12 bytes:
+strip's first line to its last, a wave - as tall all over, or **tapered**,
+one height on the strip's first line and another on its last -, or both, a
+value every line or every 2. A version 2 table starts with `0xF2` (a version
+1 table starts with its strip count, 1..8, so the two can't be confused); the
+rest is strips of 4 to 11 bytes:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | byte | `0xF2`: version 2 |
 | 1 | byte | strip count N (1..16) |
 | | byte | `line`: the strip's first scanline; entry 0 must be 0; strictly ascending, below 192 |
-| | byte | `flags`: bits 0-1 the mode (as version 1); bit 2 `GRADIENT`; bit 3 `WAVE`; bit 4 `HALF` (a value every 2 lines); bits 5-7 0 |
+| | byte | `flags`: bits 0-1 the mode (as version 1); bit 2 `GRADIENT`; bit 3 `WAVE`; bit 4 `HALF` (a value every 2 lines); bit 5 `TAPER` (only with `WAVE`); bits 6-7 0 |
 | | word | `speed`, signed 8.8 (as version 1) — with `GRADIENT`, the strip's first line's |
 | | word | `GRADIENT`: `end_speed`, signed 8.8 — the strip's last line's, in the same mode; the lines between in proportion |
-| | byte | `WAVE`: `amplitude`, px, 1..31 |
+| | byte | `WAVE`: `amplitude`, px, 1..31 — with `TAPER`, the strip's first line's, 0..31 |
 | | byte | `WAVE`: `wavelength`, lines a cycle, 2 or more |
 | | word | `WAVE`: `crest_speed`, signed 8.8 lines a frame the crests move down (negative: up) |
+| | byte | `TAPER`: `end_amplitude`, px, 0..31 — the strip's last line's; not 0 at both ends |
 
 A strip with `GRADIENT` or `WAVE` takes a value every line (every 2 with
 `HALF`): its line's position - the first line's and the last line's in
 proportion, both exact - and, with `WAVE`, plus `amplitude` × sin(2π (line
 − crest_speed × frames) / wavelength) px, the line counted from the strip's
-first. Each mode applies throughout: a gradient of camera factors (layers
+first; with `TAPER`, a line's `amplitude` is its own, the first line's and
+the last's in proportion, both exact: water that doesn't stir at the shore
+and sways in full at the bottom of the screen is one strip, 0 to 2 px. Each
+mode applies throughout: a gradient of camera factors (layers
 that drift apart as the camera moves), of speeds of their own (flow), or of
 speeds over the stage; `end_speed` 0x0100 in mode 0, or 0 in mode 2, ends the
 strip moving as the stage (the playfield) does.
@@ -204,7 +209,22 @@ strip moving as the stage (the playfield) does.
 Editor validations, beyond version 1's: ≤ 16 strips; ≤ 128 line
 interrupts — one for each line the scroll changes on below line 0: a
 strip's first, and each of a per-line strip's values; ≤ 8 gradients and
-≤ 2 waves.
+≤ 2 waves, tapered or not; and what the waves take of the **512 bytes** of
+RAM they share:
+
+* a wave that isn't tapered, 256;
+* a tapered one, 69 + its values (lines, or lines / 2 with `HALF`) + twice
+  the px each value reaches, and no more than 127 values. The px a value
+  reaches is its height, rounded — as the runtime works it out, integer for
+  integer: `taper_room()` in `viewer/patch_rom.py` is the reference;
+* a tapered one of a single value, none: there is no wave there.
+
+So the most values a tapered wave can have, by itself and beside a plain one:
+
+| Heights, px | 0-1 | 0-2 | 0-3 | 0-4 | 0-6 | 0-8 | 0-12 | 0-16 | 0-31 | 2-4 | 4-8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| by itself | 127 | 127 | 113 | 89 | 63 | 49 | 34 | 26 | 13 | 63 | 33 |
+| beside a plain wave | 99 | 63 | 47 | 37 | 26 | 20 | 14 | 11 | 5 | 26 | 14 |
 
 ## 6. Per-line effects (the strip model's limit case)
 
@@ -317,14 +337,14 @@ the line with a game's main loop running (up to ~20 cycles of delay before
 the interrupt is taken, 140 to spare), and costs half of what HALT or a
 cycle-counted loop keep the CPU for: 6.4% of the frame for 32 lines, against
 ~12.5%. GSXStrips (section 7) runs per-line strips from a version 2 table
-that way: gradients and waves, a value every line or every 2.
+that way: gradients, waves and tapered waves, a value every line or every 2.
 
 ## 7. The strips runtime (GSXStrips)
 
 `GSXStrips.lib` (`src/GSXStrips.c`, `GSXStrips.h`) runs a section 5 strip
 table as it comes from the editor, either version: tile-row strips, strips
-on any line, and per-line strips - gradients and waves, a value every line
-or every 2 - in modes 0, 1 and 2. It is a library, so a game links only what
+on any line, and per-line strips - gradients, waves and tapered waves, a
+value every line or every 2 - in modes 0, 1 and 2. It is a library, so a game links only what
 it calls, and it knows nothing of the scroll engine but the window's x, so
 it works over GSXLib's maps (any metatile size) and over any other scroller
 that writes its columns aligned to the playfield scroll.
@@ -345,7 +365,7 @@ for (;;) {
 
 | Call | When | What |
 |---|---|---|
-| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS`, `_BAD_MODE`, `_BAD_WAVE`, `_TOO_MANY` or `_NO_ISR`), works out each strip's steps for window moves of -8..+8 px, the line counter's chain, and a program that fills a frame's values. A table whose scroll never changes below line 0 (the playfield alone) runs nothing. |
+| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS`, `_BAD_MODE`, `_BAD_WAVE`, `_TOO_MANY` or `_NO_ISR`), works out each strip's steps for window moves of -8..+8 px, the line counter's chain, and a program that fills a frame's values. A table whose scroll never changes below line 0 (the playfield alone) runs nothing. A plain wave takes it ~0.05 s, a tapered one ~0.13 s if it has 24 values and up to 0.45 s if it takes all the RAM there is |
 | `GSL_stripsTableSize(table)` | anywhere | the bytes a table takes, either version: to copy one |
 | `GSL_stripsUpdate(x)` | once a frame, after the frame's `GSL_scroll` | moves the strips on to the window's new x (and the drifting ones and the waves by a frame) into the table the next VBlank shows; a move over 8 px is a jump, the whole way from the x before (both 0..65535), so the strips at an x are the same however the window got there - init's first update is a jump from 0 |
 | `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled - strips or not | hands that table to the line interrupt, writes the top strip's scroll, starts the counter; with nothing to run, puts the dispatch back on `SMS_isr` |
@@ -385,31 +405,49 @@ interrupts - and the last two set 255. A strip can start on any line from 1
 on.
 
 **What it costs a frame** (`examples/gsxlib_strips_test`, measured with
-ONIKIRI's smsprof):
+ONIKIRI's smsprof; the update's to within ~5%):
 
 | | Line interrupts | `GSL_stripsUpdate`, moving |
 |---|---|---|
-| a strip | 116 cycles (230 where the count changes) | ~80 to step it on, ~53 to fill (~95 by the program, in a table with gradients or waves) |
-| a per-line strip, per value | 116 | 61 a gradient's, 83 a wave's; ~600 a gradient besides |
+| the table | 40, and one or two interrupts more that start the chain | ~830; ~1,250 with gradients or waves |
+| a strip | 116 cycles (230 where the count changes) | ~80; ~45 with gradients or waves in the table |
+| a gradient | 116 a value | ~1,280, and 61 a value |
+| a wave | 116 a value | ~610, and 82 a value |
+| a tapered wave | 116 a value | ~610, and 46 a value; while its crests move, ~140, 66 for each 128th of a turn they move in the frame, and 98 for each px a value moves |
 | a jump of the window | — | ~400 to ~750 cycles a strip (a factor of 0 or 1:1, next to none), up to ~9,000 a gradient (the longer the move, the more) |
 
 So a version 1 table of 4 strips costs ~1,100 cycles of interrupts and
-~1,200 of update a frame; 32 lines of a gradient at a value a line, ~4,100
-and ~3,300 (12.4% of the frame together), half that every 2 lines. With the
-window still and nothing drifting, the update costs nothing once both tables
-are filled. A jump is another matter: ~3,000 cycles for 4 strips, but up to
-~80,000 with 16 strips and 8 gradients, more than a frame - jump with the
-screen off or blanked, or the VBlanks the frame misses show the strips
-wrong. Mind the frame a jump lands on: a game that draws the screen afresh
+~1,200 of update a frame; 32 lines of a gradient at a value a line, ~4,400
+and ~4,500 (15% of the frame together), and every 2 lines ~2,500 and ~3,500
+(10%). With the window still and nothing drifting, the update costs nothing
+once both tables are filled. A jump is another matter: ~3,000 cycles for 4
+strips, but up to ~80,000 with 16 strips and 8 gradients, more than a frame -
+jump with the screen off or blanked, or the VBlanks the frame misses show the
+strips wrong. Mind the frame a jump lands on: a game that draws the screen afresh
 (GSL_refreshVDP) and turns it back on in the same frame has that frame's
 logic and the jump to fit in what is left of it.
+
+A **tapered wave** costs less than a plain one while its crests move at a
+calm pace, as water's do: init works out, for 128 steps of a turn, which
+values move a px from each step to the next, and a frame only walks the steps
+its crests have moved. 24 lines of a gradient and a wave of 0 to 4 px, 12
+lines a turn and an eighth of a line a frame: ~6,100 cycles of update (5,900
+to 6,700, the gradient's ~4,000 among them) and ~3,500 of interrupts; a plain
+wave of 4 px in its place, ~6,500 of update. Every line has its own height,
+and its px are where a sine of that height would put them to within 2/3 of a
+px (heights up to 4 px; to within 4/5 up to 8; 1 to 1.7 the taller ones,
+where they move fastest). Its cost goes with its crests' speed, though: a
+frame walks crest_speed / wavelength of a turn - round the shorter way, half
+a turn at the most -, and a whole turn is 66 × 128 + 98 × 4 × the sum of the
+px its values reach. The tallest ones that fit, at a third of a turn a frame
+or more - so fast that no wave is seen -, take ~25,000 to ~33,000.
 
 Still yours: the window stays vertically locked (section 4); keep it 8 px
 short of the map's right edge (section 3); and the strips' rows must be
 periodic (section 3), which an editor that exports the table checks.
 
-**Sizes**: ~2.3 KB of code, all of it assembly, init too (none of SDCC's
-runtime library), and ~2.4 KB of RAM: up to 128 interrupts' values, twice,
+**Sizes**: ~3.2 KB of code, all of it assembly, init too (none of SDCC's
+runtime library), and ~2.5 KB of RAM: up to 128 interrupts' values, twice,
 and the counts they set (0.5 KB); each strip's and each gradient's steps for
-each move of the window, for 16 strips and 8 gradients (1.2 KB); two waves'
-tables of 256 px (0.5 KB).
+each move of the window, for 16 strips and 8 gradients (1.2 KB); the waves'
+(0.5 KB): 256 px a plain one, what section 5 says a tapered one.

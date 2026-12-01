@@ -9,8 +9,10 @@
    one speed each; version 2 tables start strips on any
    line and add, per strip, a gradient (a speed for its
    top line and one for its last, every line between in
-   proportion), a wave, and one value a line or one
-   every 2 lines. Modes 0, 1 and 2 throughout.
+   proportion), a wave - the same height all over, or
+   tapered: one height on its top line and another on
+   its last, in proportion too - and one value a line or
+   one every 2 lines. Modes 0, 1 and 2 throughout.
 
    Needs crt0_strips.rel linked in place of crt0_sms.rel
    (its IRQ vector dispatches through the shadow
@@ -33,6 +35,8 @@
 #define GSL_STRIPS_IRQS_MAX     128
 /* strips with a wave at the most */
 #define GSL_STRIPS_WAVES_MAX    2
+/* values (lines, or every 2) of a tapered wave at the most */
+#define GSL_STRIPS_TAPER_MAX    127
 
 /* what GSL_stripsInit returns */
 #define GSL_STRIPS_OK           0
@@ -43,8 +47,10 @@
                                        that doesn't exist */
 #define GSL_STRIPS_BAD_WAVE     4   /* a wave with no amplitude or over 31 px,
                                        or a wavelength under 2 lines */
-#define GSL_STRIPS_TOO_MANY     5   /* more line interrupts, or waves, than there
-                                       is room for */
+#define GSL_STRIPS_TOO_MANY     5   /* more line interrupts, waves or gradients
+                                       than there is room for, or a tapered
+                                       wave that does not fit (PARALLAX.md
+                                       section 5) */
 #define GSL_STRIPS_NO_ISR       6   /* crt0_strips.rel isn't the crt0 linked */
 
 /* a version 2 table: GSL_STRIPS_V2, the strip count, then per strip its first
@@ -57,12 +63,16 @@
                                            and the crests' 8.8 lines a frame */
 #define GSL_STRIP_HALF          0x10    /* a gradient's or wave's value every 2
                                            lines, not every line */
+#define GSL_STRIP_TAPER         0x20    /* with a wave: + its last line's
+                                           amplitude, the other its first's;
+                                           either may be 0 */
 
 /* set the strips up from a strip table, with the window at x. It can sit in
    any bank: it is only read now. Touches the VDP for the line counter only;
    the line interrupt starts at the first GSL_stripsVBlank. A table whose
    scroll never changes below line 0 (the playfield alone) runs nothing, and
-   the other calls do nothing. Returns GSL_STRIPS_OK, or what is wrong */
+   the other calls do nothing. Returns GSL_STRIPS_OK, or what is wrong. A
+   tapered wave takes it ~20,000 cycles a value: 0.13 s one of 24 */
 unsigned char GSL_stripsInit (const void *table, unsigned int x);
 
 /* the bytes a strip table takes (either version): to copy one */
@@ -75,7 +85,8 @@ unsigned int GSL_stripsTableSize (const void *table);
    frame at the most; more is taken as a jump, the whole way from the x
    before (both 0..65535), so the strips at an x are the same however the
    window got there. A jump takes ~400 to ~750 cycles a strip and up to
-   ~9,000 a gradient: make it with the screen off or blanked */
+   ~9,000 a gradient: make it with the screen off or blanked. A tapered
+   wave costs more the faster its crests travel (PARALLAX.md section 7) */
 void GSL_stripsUpdate (unsigned int x);
 
 /* every VBlank, straight after GSL_VBlank and with interrupts enabled:

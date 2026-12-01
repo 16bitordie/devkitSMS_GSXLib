@@ -1,8 +1,8 @@
 /* GSXStrips test: the strips runtime over a set of strip tables.
  *
  * A checking ROM for GSXStrips (GSXLib/src/GSXStrips.c): version 1 tables
- * and version 2 ones - strips on any line, gradients in each mode, waves, a
- * value every line or every 2 - over a plain pattern of bars, with the
+ * and version 2 ones - strips on any line, gradients in each mode, waves and
+ * tapered waves, a value every line or every 2 - over a plain pattern of bars, with the
  * window's x on a fixed script (steps, stops, reversals, jumps) so that a
  * headless run can model every frame. GSXStrips needs no map: it only takes
  * the window's x, so this ROM writes the name table once and moves nothing
@@ -120,6 +120,64 @@ static const unsigned char t_most[] = {GSL_STRIPS_V2, 16,
   152, 0, W(0x0100),
   191, 1, W(-0x0400)};
 
+/* a lake: the stage's speed at the shore to half as fast again by the bottom,
+   its lines swaying from nothing to 4 px */
+static const unsigned char t_lake[] = {GSL_STRIPS_V2, 2,
+  0, 0, W(0x0100),
+  168, GSL_STRIP_GRADIENT | GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0100), W(0x0176), 0, 12, W(0x0020), 4};
+
+/* a tapered wave on a strip that drifts, 5 px to nothing, its crests up, a
+   value every 2 lines */
+static const unsigned char t_taperUp[] = {GSL_STRIPS_V2, 3,
+  0, 0, W(0x0100),
+  40, GSL_STRIP_WAVE | GSL_STRIP_TAPER | GSL_STRIP_HALF | 1, W(0x0040), 5, 20, W(-0x0060), 0,
+  104, 0, W(0x0100)};
+
+/* two of them: one from line 0, its crests a third of a turn a frame, the
+   other, under a gradient, so fast up that the shorter way round is down */
+static const unsigned char t_taperTwo[] = {GSL_STRIPS_V2, 4,
+  0, GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0080), 3, 10, W(0x0300), 0,
+  20, 0, W(0x0100),
+  100, GSL_STRIP_GRADIENT | GSL_STRIP_WAVE | GSL_STRIP_TAPER | 2, W(0x0020), W(-0x0100), 0, 8, W(-0x0500), 12,
+  120, 0, W(0x0100)};
+
+/* beside a plain wave, which leaves it half the room - all of it taken, 0 to
+   9 px on 19 lines -: the plain one first, and after */
+static const unsigned char t_taperPlain[] = {GSL_STRIPS_V2, 5,
+  0, 0, W(0x0100),
+  30, GSL_STRIP_WAVE | 0, W(0x00C0), 4, 16, W(0x0040),
+  60, 0, W(0x0100),
+  140, GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0100), 0, 24, W(0x0050), 9,
+  159, 0, W(0x0100)};
+static const unsigned char t_plainTaper[] = {GSL_STRIPS_V2, 4,
+  0, 0, W(0x0100),
+  30, GSL_STRIP_WAVE | GSL_STRIP_TAPER | GSL_STRIP_HALF | 0, W(0x00C0), 6, 16, W(-0x0040), 1,
+  60, 0, W(0x0100),
+  140, GSL_STRIP_WAVE | 2, W(0x0020), 3, 24, W(0x0050)};
+
+/* the whole room, to the byte: 0 to 4 px on 89 lines */
+static const unsigned char t_taperMost[] = {GSL_STRIPS_V2, 3,
+  0, 0, W(0x0100),
+  100, GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0100), 0, 24, W(0x00A0), 4,
+  189, 0, W(0x0100)};
+
+/* the tallest, and one that stands still: from 31 px to 30 on 2 lines, and
+   from 2 px to 3 under a gradient, its crests at no speed */
+static const unsigned char t_taperStill[] = {GSL_STRIPS_V2, 5,
+  0, 0, W(0x0100),
+  20, GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0100), 31, 255, W(0x7FFF), 30,
+  22, 0, W(0x0100),
+  110, GSL_STRIP_GRADIENT | GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0100), W(0x0080), 2, 7, W(0x0000), 3,
+  150, 0, W(0x0100)};
+
+/* a tapered wave of one value: none at all, and a gradient's of one line */
+static const unsigned char t_taperOne[] = {GSL_STRIPS_V2, 5,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_WAVE | GSL_STRIP_TAPER | GSL_STRIP_HALF | 0, W(0x0080), 4, 16, W(0x0010), 8,
+  52, 0, W(0x0100),
+  90, GSL_STRIP_GRADIENT | GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0040), W(0x0100), 9, 16, W(0x0010), 0,
+  91, 0, W(0x0100)};
+
 /* refused, too many: interrupts (a value every line on 140 lines), waves
    (three), gradients (nine) */
 static const unsigned char t_tooMany[] = {GSL_STRIPS_V2, 2,
@@ -165,7 +223,7 @@ static const unsigned char t_mode3[] = {GSL_STRIPS_V2, 2,
   0, 0, W(0x0100),
   50, 3, W(0x0100)};
 static const unsigned char t_badFlag[] = {GSL_STRIPS_V2, 1,
-  0, 0x20, W(0x0100)};
+  0, 0x40, W(0x0100)};
 static const unsigned char t_v1flag[] = {1,
   0, GSL_STRIP_GRADIENT, W(0x0100)};
 
@@ -185,15 +243,49 @@ static const unsigned char t_shortWave[] = {GSL_STRIPS_V2, 2,
   0, 0, W(0x0100),
   50, GSL_STRIP_WAVE, W(0x0100), 4, 1, W(0x0010)};
 
+/* refused, a tapered wave: no wave, no amplitude at either end, 32 px at the
+   last line, three waves with it, a byte more than the room, the same beside
+   a plain wave, 128 values */
+static const unsigned char t_taperBare[] = {GSL_STRIPS_V2, 2,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_GRADIENT | GSL_STRIP_TAPER, W(0x0100), W(0x0080)};
+static const unsigned char t_taperFlat[] = {GSL_STRIPS_V2, 2,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 16, W(0x0010), 0};
+static const unsigned char t_taperBig[] = {GSL_STRIPS_V2, 2,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 16, W(0x0010), 32};
+static const unsigned char t_taper3[] = {GSL_STRIPS_V2, 4,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 16, W(0x0010), 4,
+  60, GSL_STRIP_WAVE, W(0x0100), 4, 16, W(0x0010),
+  70, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 4, 16, W(0x0010), 0};
+static const unsigned char t_taperFull[] = {GSL_STRIPS_V2, 3,
+  0, 0, W(0x0100),
+  100, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 5,
+  174, 0, W(0x0100)};
+static const unsigned char t_taperBeside[] = {GSL_STRIPS_V2, 4,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 3,
+  98, 0, W(0x0100),
+  100, GSL_STRIP_WAVE, W(0x0100), 4, 16, W(0x0010)};
+static const unsigned char t_taperLong[] = {GSL_STRIPS_V2, 2,
+  0, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 1,
+  128, 0, W(0x0100)};
+
 /* the playfield alone: nothing to run */
 static const unsigned char t_alone[] = {1, 0, 0, W(0x0100)};
 
 const unsigned char *const tables[] = {
   t_v1, t_v1modes, t_slices, t_gradCam, t_gradOwn, t_gradStage, t_wave,
   t_topHalf, t_line1, t_all, t_most,
+  t_lake, t_taperUp, t_taperTwo, t_taperPlain, t_plainTaper, t_taperMost,
+  t_taperStill, t_taperOne,
   t_tooMany, t_waves3, t_grads9, t_badLines, t_notTop, t_row24, t_line192,
   t_mode3, t_badFlag, t_v1flag, t_none, t_v1nine, t_v2seventeen,
-  t_badWave, t_bigWave, t_shortWave, t_alone};
+  t_badWave, t_bigWave, t_shortWave,
+  t_taperBare, t_taperFlat, t_taperBig, t_taper3, t_taperFull, t_taperBeside,
+  t_taperLong, t_alone};
 #define TABLES (sizeof(tables) / sizeof(tables[0]))
 
 /* ---- state (global, for headless checks) -------------------------------- */

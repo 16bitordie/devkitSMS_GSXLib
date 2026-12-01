@@ -16,11 +16,15 @@ SYM = os.path.join(FORK, 'GSXLib', 'src', 'GSXStrips.sym')
 NAMES = ['v1', 'v1 modes', 'slices', 'gradient, camera', 'gradient, own (2 lines)',
          'gradient + wave, over stage', 'wave', 'top gradient (2 lines)', 'strip on line 1',
          'all at once', 'the most',
+         'lake: gradient + tapered', 'tapered, up (2 lines)', 'two tapered, fast', 'tapered after a wave',
+         'tapered before a wave', 'tapered, the whole room', 'tapered, tall and still', 'tapered, one value',
          'too many interrupts', 'too many waves', 'too many gradients', 'lines not ascending',
          'not from line 0', 'v1 row 24', 'line 192', 'mode 3', 'unknown flag', 'v1 with a v2 flag',
          'no strips', 'v1 nine', 'v2 seventeen', 'wave: no amplitude', 'wave: 32 px',
-         'wave: 1 line long', 'playfield alone']
-VALID = 11
+         'wave: 1 line long', 'tapered, and no wave', 'tapered: no amplitude', 'tapered: 32 px',
+         'three waves, two tapered', 'tapered: a byte over', 'tapered: over beside a wave', 'tapered: 128 values',
+         'playfield alone']
+VALID = 19
 
 
 def smsprof():

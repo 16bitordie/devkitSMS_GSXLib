@@ -2,8 +2,11 @@
 integer: what GSL_stripsInit makes of a table, and what each
 GSL_stripsUpdate / GSL_stripsVBlank leaves for the line interrupt."""
 
-V2, GRADIENT, WAVE, HALF = 0xF2, 4, 8, 16
+V2, GRADIENT, WAVE, HALF, TAPER = 0xF2, 4, 8, 16, 32
 PER_LINE = GRADIENT | WAVE
+WAVE_ROOM, WAVE_PX = 512, 256   # the waves' RAM, and what a plain wave's px take of it
+TURN = 128                      # the steps of a turn a tapered wave's px go by
+TAPER_VALUES_MAX = 127
 STEP_MOST = 8
 IRQS_MAX = 128
 QS = [0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 51, 54, 57,
@@ -30,8 +33,45 @@ def table_size(t):
     size = 2
     for _ in range(t[1]):
         flags = t[size + 1]
-        size += 4 + (2 if flags & GRADIENT else 0) + (4 if flags & WAVE else 0)
+        size += 4 + (2 if flags & GRADIENT else 0) + (4 if flags & WAVE else 0) + (1 if flags & TAPER else 0)
     return size
+
+
+def taper_steps(top, bottom, n, per_sample):
+    """a tapered wave's px, a row of its n values for each step of a turn (an
+    even one: the second half is the first, negated)"""
+    w_top, w_bottom = (top * 2048 + 63) // 127, (bottom * 2048 + 63) // 127
+    step = (abs(w_bottom - w_top) * 128) // (n - 1)
+    if w_bottom < w_top:
+        step = -step
+    rows = []
+    for q in range(TURN):
+        row, w, at = [], w_top * 128 + 64, 0x80
+        for i in range(n):
+            height = w_bottom if i == n - 1 else w >> 7     # in 2048ths of 127 px
+            p = ((at >> 8) + q * (256 // TURN)) & 255
+            sine = QS[64 - (p & 63)] if p & 64 else QS[p & 63]
+            px = ((height * sine >> 8) + 4) >> 3
+            row.append(-px if p & 128 else px)
+            w += step
+            at = (at + per_sample) & 0xFFFF
+        rows.append(row)
+    return rows
+
+
+def taper_room(top, bottom, n):
+    """the bytes of the waves' RAM it takes: the step it is at, the list of
+    changes that comes next, and the first; the px of each value; a byte for
+    each px a value gains and loses in half a turn - twice the px it reaches -
+    and one at the end of each step's"""
+    w_top, w_bottom = (top * 2048 + 63) // 127, (bottom * 2048 + 63) // 127
+    step = (abs(w_bottom - w_top) * 128) // (n - 1)
+    w, changes = w_top * 128 + 64, 0
+    for i in range(n):
+        height = w_bottom if i == n - 1 else w >> 7
+        changes += 2 * (((height * 127 >> 8) + 4) >> 3)
+        w += step if w_bottom >= w_top else -step
+    return 5 + n + TURN // 2 + changes
 
 
 class Strips:
@@ -78,8 +118,8 @@ class Strips:
             i += 4
             if (line != 0) if k == 0 else (line <= last or line >= 192):
                 return BAD_ROWS
-            allowed = (3 | PER_LINE | HALF) if v2 else 3
-            if flags & 3 == 3 or flags & ~allowed & 0xFF:
+            allowed = (3 | PER_LINE | HALF | TAPER) if v2 else 3
+            if flags & 3 == 3 or flags & ~allowed & 0xFF or flags & (TAPER | WAVE) == TAPER:
                 return BAD_MODE
             last = line
             f, d = motion(flags & 3, speed)
@@ -90,7 +130,8 @@ class Strips:
                 s['dF'], s['dD'] = s16(f2 - f), s16(d2 - d)
             if flags & WAVE:
                 amp, length, crest = t[i], t[i + 1], s16(t[i + 2] | t[i + 3] << 8)
-                if amp == 0 or amp > 31 or length < 2:
+                end = t[i + 4] if flags & TAPER else amp
+                if amp | end == 0 or amp > 31 or end > 31 or length < 2:
                     return BAD_WAVE
                 if waves == 2:
                     return TOO_MANY
@@ -102,9 +143,14 @@ class Strips:
                 per_sample = ((131072 if flags & HALF else 65536) // length) & 0xFFFF
                 mag = (abs(crest) * 256 // length) & 0xFFFF
                 s['wave'] = {'lut': lut, 'phase': 0, 'perSample': per_sample,
-                             'perFrame': (-mag) & 0xFFFF if crest > 0 else mag}
+                             'perFrame': (-mag) & 0xFFFF if crest > 0 else mag,
+                             'taper': (amp, end) if flags & TAPER else None, 'steps': None, 'back': False}
+                if flags & TAPER and s['wave']['perFrame'] & 0x8000:
+                    # it goes round the shorter way: its phase, negated
+                    s['wave']['perFrame'] = -s['wave']['perFrame'] & 0xFFFF
+                    s['wave']['back'] = True
                 waves += 1
-                i += 4
+                i += 5 if flags & TAPER else 4
             strips.append(s)
         self.strips = strips
         self.count = n
@@ -126,6 +172,19 @@ class Strips:
                 line += step
             s['samples'] = samples
             s['span'] = samples - 1 if s['flags'] & GRADIENT else 0
+        room = WAVE_ROOM - WAVE_PX * sum(1 for s in self.strips if s['wave'] and not s['wave']['taper'])
+        for s in self.strips:
+            w = s['wave']
+            if w and w['taper']:
+                if s['samples'] < 2:
+                    s['wave'] = None        # nothing to taper over: no wave
+                    continue
+                if s['samples'] > TAPER_VALUES_MAX:
+                    return TOO_MANY
+                w['steps'] = taper_steps(*w['taper'], s['samples'], w['perSample'])
+                room -= taper_room(*w['taper'], s['samples'])
+                if room < 0:
+                    return TOO_MANY
         self.irqs = 0
         if not reals:
             return OK
@@ -239,7 +298,13 @@ class Strips:
             else:
                 vals = self.gradient(acc, 0, 0, n)
             w = s['wave']
-            if w:
+            if w and w['steps']:
+                # the step of the turn nearest its phase
+                step = (((w['phase'] >> 8) + 1) & 255) >> 1
+                row = w['steps'][-step & (TURN - 1) if w['back'] else step]
+                for i in range(n):
+                    vals[i] = (vals[i] - row[i]) & 0xFF
+            elif w:
                 for i in range(n):
                     vals[i] = (vals[i] - w['lut'][((w['phase'] + i * w['perSample']) & 0xFFFF) >> 8]) & 0xFF
             buf[out:out + n] = vals
@@ -267,8 +332,9 @@ class Strips:
         from the table: each line's position the window's x times its factor
         plus its drift times the updates since init - a gradient's lines in
         proportion between its top and its last, floored - and a wave's px
-        A sin(2 pi phase). Top and last lines exact, those between within a
-        px (the sums' fractions), a wave within a px. -> problems"""
+        A sin(2 pi phase), A a tapered one's height there. Top and last lines
+        exact, those between within a px (the sums' fractions), a wave within
+        a px. -> problems"""
         import math
         out, errs = self.leading, []
         # the chain's middle dummy (a strip on line 1, the next not on 2) has
@@ -291,8 +357,13 @@ class Strips:
                 ideal = (-((pos & 0xFFFF) >> 8)) & 0xFF
                 tol = 0 if (i == 0 or i == span) and not w else 1
                 if w:
-                    ph = (w['phase'] + i * w['perSample']) & 0xFFFF
-                    amp = round(max(abs(v if v < 128 else v - 256) for v in w['lut']))
+                    ph = ((-w['phase'] if w['back'] else w['phase']) + i * w['perSample']) & 0xFFFF
+                    if w['steps']:
+                        # its height in proportion too, both ends exact
+                        a, b = w['taper']
+                        amp = a + (b - a) * i / (n - 1)
+                    else:
+                        amp = round(max(abs(v if v < 128 else v - 256) for v in w['lut']))
                     ideal = (ideal - round(amp * math.sin(2 * math.pi * ph / 65536))) & 0xFF
                     tol = 3
                 got = buf[out + i]

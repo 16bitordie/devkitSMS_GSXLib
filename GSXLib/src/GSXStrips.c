@@ -44,6 +44,15 @@
    the interrupt: one table is on the screen while the
    next frame's is filled.
 
+   A wave's px are looked up by its phase. A tapered one
+   - a height a line - would take a product a line: init
+   works out instead, for 128 steps of a turn, in the
+   order its crests take them, which values move a px from
+   each to the next, a byte each: half a turn of them, the
+   other half being the same negated. A frame walks from
+   the step it is at to its phase's, and takes the px off
+   its values: at a calm pace, a couple of bytes.
+
    All of it is assembly, init and the jumps too: in C
    they took twice the room of all of this, and SDCC's
    32-bit arithmetic besides. examples/gsxlib_strips_test
@@ -65,7 +74,10 @@
 #define PER_LINE        (GSL_STRIP_GRADIENT | GSL_STRIP_WAVE)
 #define GSTATE          6       /* a gradient's state: span, rem, quot, low */
 #define GSTEP           5       /* a gradient's step: rem, quot, low */
-#define PROGRAM_ROOM    (3 * GSL_STRIPS_MAX + 3 * GRADIENTS_MAX + 3 * WAVES + 1)
+#define TAPER_MAX       GSL_STRIPS_TAPER_MAX
+#define TAPER_HEAD      5       /* a tapered wave's room, before its px */
+#define TURN            128     /* the steps of a turn its px go by */
+#define PROGRAM_ROOM    (3 * GSL_STRIPS_MAX + 3 * GRADIENTS_MAX + 5 * WAVES + 1)
 
 /* the fill program's operations (fillTable) */
 #define OP_END          0
@@ -73,6 +85,8 @@
 #define OP_GRADIENT     2       /* at, state, values - 1: the values, the last exact */
 #define OP_WAVE_ON      3       /* at, wave, values: the strip's value, less the wave */
 #define OP_WAVE_OVER    4       /* wave, values: the last values, less the wave */
+#define OP_TAPER_ON     5       /* at, wave, values, room: as OP_WAVE_ON, tapered */
+#define OP_TAPER_OVER   6       /* wave, values, room: as OP_WAVE_OVER */
 
 static unsigned char stripCount;            /* strips running: 0, nothing to run */
 static unsigned char moving;                /* something moves every frame */
@@ -93,8 +107,14 @@ static unsigned char gState[GRADIENTS_MAX][GSTATE];
 static unsigned char gSteps[STEPS][GRADIENTS_MAX][GSTEP];
 
 /* a wave's phase (the strip's top value's: 65536 a wave), its steps a frame
-   and a value on, and its px for each phase: waveRam + 256 x its index, read
-   at (wPage:phase high byte + <waveRam), so it needs no alignment */
+   and a value on, and, in waveRam, its px for each phase, 256 of them, read
+   at (wPage:phase high byte + <waveRam), so they need no alignment: plain
+   waves' from its end back. A tapered one's phase and steps a frame go the
+   way its crests do, the shorter round the turn, and its room, from its start
+   on, is: the step of the turn its px are at; where the changes to the next
+   step are, and the first step's; its px, a byte a value, for that step; and
+   the changes to each step of half a turn from the one before - a value that
+   moves a px, from 1, + 0x80 if down - and a 0 */
 static unsigned char waves;
 static unsigned int wPhase[WAVES];
 static unsigned int wPerFrame[WAVES];
@@ -136,6 +156,17 @@ static const unsigned char *iWaveAt;
 static const unsigned char *iNext;
 static unsigned char *iIrqAt;               /* where its first interrupt's line goes */
 static unsigned char *iProgram;
+static unsigned char iPlain;                /* the table's plain waves */
+static unsigned char iPage;                 /* the next one's page of waveRam */
+static unsigned char *iRoom;                /* the next tapered one's room */
+static unsigned char *iRoomEnd;             /* where the plain ones' px start */
+static unsigned int tPer;                   /* a tapered wave's phase a value on */
+static unsigned int tTop, tBottom, tStep;   /* its heights, and a value's step */
+static unsigned int tHeight, tPhase;        /* a value's, as they are worked out */
+static unsigned char *tPx;                  /* its px */
+static unsigned char *tNext;                /* past its room */
+static unsigned char tPass, tValue;         /* the pass, the value */
+static unsigned char tBack;                 /* 63: the steps of a half the other way */
 
 /* ---- the interrupt ------------------------------------------------------ */
 
@@ -353,7 +384,8 @@ gs_stepWaves:
 /* The strips' values into the table being filled, from fillOut on, by the
    program init built: an operation a strip, two for a gradient with a wave.
    A uniform strip, ~95 cycles; a gradient, ~560 and 61 a value; a wave, 83
-   a value */
+   a value; a tapered one, 46 a value, and ~66 a step of its turn and ~98 a
+   px a value moves on the way to its phase */
 static void fillTable (void) __naked
 {
   __asm
@@ -374,7 +406,8 @@ static void fillTable (void) __naked
     ld (de), a
     inc de
     jr 10$
-12$: push hl
+12$: jp m, 14$                          ; OP_END
+    push hl
     pop iy                              ; IY: the operation, past its code
     dec a
     jr z, 20$                           ; OP_GRADIENT
@@ -382,7 +415,10 @@ static void fillTable (void) __naked
     jp z, 40$                           ; OP_WAVE_ON
     dec a
     jp z, 50$                           ; OP_WAVE_OVER
-    pop iy                              ; OP_END
+    dec a
+    jp z, 60$                           ; OP_TAPER_ON
+    jp 63$                              ; OP_TAPER_OVER
+14$: pop iy
     pop ix
     ret
 
@@ -505,6 +541,142 @@ static void fillTable (void) __naked
     push iy
     pop hl
     jp 10$
+
+60$: ld l, 0 (iy)                       ; a tapered wave on the strip: its
+    ld h, 1 (iy)                        ; position high byte; wave, values, room
+    ld a, (hl)
+    neg                                 ; the value of the strip
+    push af
+    inc iy
+    inc iy
+    call 80$
+    pop af
+    ld c, a
+61$: ld a, c                            ;                 4
+    sub a, (hl)                         ;                 7  less its px
+    ld (de), a                          ;                 7
+    inc hl                              ;                 6
+    inc de                              ;                 6
+    djnz 61$                            ;                 13: 43
+62$: ld bc, #4
+    add iy, bc
+    push iy
+    pop hl
+    jp 10$
+
+63$: ld a, e                            ; a tapered wave over the last values:
+    sub a, 1 (iy)                       ; wave, values, room. Back to the first
+    ld e, a
+    jr nc, 64$
+    dec d
+64$: call 80$
+65$: ld a, (de)                         ;                 7
+    sub a, (hl)                         ;                 7  less its px
+    ld (de), a                          ;                 7
+    inc hl                              ;                 6
+    inc de                              ;                 6
+    djnz 65$                            ;                 13: 46
+    jr 62$
+
+    ; a tapered wave on to its phase: IY its wave, values and room. HL: its
+    ; px, B: its values, DE and IY kept. From the step of the turn the px are
+    ; at on to the nearest one to the phase: IYH the steps to go, IXL those
+    ; left of this half of the turn, IYL the sign its changes take (the second
+    ; half is the first, negated), BC the px less 1, which changes count from
+80$: push de
+    ld c, 0 (iy)
+    ld b, #0
+    ld hl, #_wPhase + 1
+    add hl, bc
+    add hl, bc
+    ld a, (hl)
+    inc a
+    srl a                               ; the step nearest the phase
+    ld l, 2 (iy)
+    ld h, 3 (iy)
+    ld e, (hl)                          ; the one its px are at
+    ld (hl), a
+    sub a, e
+    and a, #(TURN - 1)
+    jr z, 89$                           ; the same
+    push iy
+    push hl
+    .db 0xFD, 0x67                      ; ld iyh, a
+    ld a, e
+    and a, #(TURN / 2)
+    add a, a
+    .db 0xFD, 0x6F                      ; ld iyl, a
+    ld a, e
+    cpl
+    and a, #(TURN / 2 - 1)
+    inc a
+    .db 0xDD, 0x6F                      ; ld ixl, a
+    inc hl
+    ld e, (hl)
+    inc hl
+    ld d, (hl)                          ; the changes to the step after it
+    ld bc, #(TAPER_HEAD - 3)
+    add hl, bc
+    ld c, l
+    ld b, h
+    ex de, hl
+81$: ld a, (hl)                         ;                 7  a value that moves
+    inc hl                              ;                 6
+    or a, a                             ;                 4
+    jr z, 83$                           ;                 7
+    .db 0xFD, 0xAD                      ; xor a, iyl      8
+    jp m, 82$                           ;                 10
+    add a, c                            ;                 4
+    ld e, a                             ;                 4
+    ld a, b                             ;                 4
+    adc a, #0                           ;                 7
+    ld d, a                             ;                 4
+    ld a, (de)                          ;                 7
+    inc a                               ;                 4
+    ld (de), a                          ;                 7
+    jr 81$                              ;                 12: 95
+82$: and a, #0x7F
+    add a, c
+    ld e, a
+    ld a, b
+    adc a, #0
+    ld d, a
+    ld a, (de)
+    dec a
+    ld (de), a
+    jr 81$
+83$: .db 0xDD, 0x2D                     ; dec ixl         the next step
+    jr z, 85$
+84$: .db 0xFD, 0x25                     ; dec iyh
+    jr nz, 81$
+    ex de, hl
+    pop hl
+    pop iy
+    push hl
+    inc hl
+    ld (hl), e
+    inc hl
+    ld (hl), d
+    pop hl
+89$: ld bc, #TAPER_HEAD
+    add hl, bc
+    ld b, 1 (iy)
+    pop de
+    ret
+85$: pop hl                             ; the half done: the first step again,
+    push hl                             ; negated
+    inc hl
+    inc hl
+    inc hl
+    ld a, (hl)
+    inc hl
+    ld h, (hl)
+    ld l, a
+    .db 0xFD, 0x7D                      ; ld a, iyl
+    xor a, #0x80
+    .db 0xFD, 0x6F                      ; ld iyl, a
+    .db 0xDD, 0x2E, TURN / 2            ; ld ixl, #TURN / 2
+    jr 84$
 
     ; wave C over B values: IYH the count, IXH the page of its px (with the
     ; displacement <waveRam, wherever waveRam is), HL its phase, BC its step
@@ -885,7 +1057,10 @@ unsigned int GSL_stripsTableSize (const void *table) __naked
     inc c
     inc c
     inc c
-31$: ld a, c
+31$: bit 5, a                           ; GSL_STRIP_TAPER: another amplitude
+    jr z, 32$
+    inc c
+32$: ld a, c
     add a, l
     ld l, a
     adc a, h
@@ -980,7 +1155,9 @@ gs_ret:
 
     ; ---- the checks: A the answer. HL the table -----------------------------
 gs_check:
-    ld de, #0xE000                      ; D: the flags version 2 has not; E: waves
+    xor a, a
+    ld (_iPlain), a
+    ld de, #0xC000                      ; D: the flags version 2 has not; E: waves
     ld c, #GSL_STRIPS_MAX
     ld a, (hl)
     sub a, #GSL_STRIPS_V2
@@ -1001,7 +1178,7 @@ gs_check:
     ret nc
     ld a, (hl)                          ; the first on line 0
     or a, a
-    jr nz, 8$
+    jp nz, 8$
     ld c, a                             ; C: the least a line can be
 2$: ld a, (_iV1)
     or a, a
@@ -1030,6 +1207,10 @@ gs_check:
     and a, #GSL_STRIP_MODE
     cp a, #3
     jr z, 9$
+    ld a, (_iFlags)                     ; tapered, and no wave
+    and a, #(GSL_STRIP_WAVE | GSL_STRIP_TAPER)
+    cp a, #GSL_STRIP_TAPER
+    jr z, 9$
     ld a, (_iFlags)
     and a, #GSL_STRIP_GRADIENT
     jr z, 4$
@@ -1038,8 +1219,18 @@ gs_check:
 4$: ld a, (_iFlags)
     and a, #GSL_STRIP_WAVE
     jr z, 6$
-    ld a, (hl)                          ; its amplitude: 1 to 31 px
-    dec a
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr z, 41$
+    push hl
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    ld a, (hl)                          ; the amplitude of its last line
+    pop hl
+41$: or a, (hl)                         ; its amplitude: 1 to 31 px, either end
+    dec a                               ; of a tapered one at the least
     cp a, #WAVE_MAX_PX
     jr nc, 7$
     inc hl
@@ -1054,7 +1245,16 @@ gs_check:
     ld a, #GSL_STRIPS_TOO_MANY
     ret z
     inc e
-6$: djnz 2$
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr z, 42$
+    inc hl                              ; past the amplitude of its last line
+    jr 6$
+42$: ld a, (_iPlain)
+    inc a
+    ld (_iPlain), a
+6$: dec b
+    jp nz, 2$
     xor a, a
     ret
 7$: ld a, #GSL_STRIPS_BAD_WAVE
@@ -1066,6 +1266,16 @@ gs_check:
 
     ; ---- each strip set up: A the answer -------------------------------------
 gs_build:
+    ld a, #(WAVES - 1)                  ; the plain waves from the last page of
+    ld (_iPage), a                      ; waveRam back, the tapered up to them
+    ld hl, #_waveRam
+    ld (_iRoom), hl
+    ld a, (_iPlain)
+    neg
+    add a, #WAVES
+    add a, h
+    ld h, a
+    ld (_iRoomEnd), hl
     xor a, a
     ld (_moving), a
     ld (_gradients), a
@@ -1098,6 +1308,9 @@ gs_build:
     inc hl
     inc hl
     inc hl
+    inc hl
+    bit 5, a                            ; GSL_STRIP_TAPER
+    jr z, 3$
     inc hl
 3$: ld (_iNext), hl
     ld a, (_iStrip)
@@ -1191,8 +1404,16 @@ gs_build:
 20$: ld a, (_iFlags)                    ; a wave, or a gradient of one value
     and a, #GSL_STRIP_WAVE
     jp z, 30$
-    ld hl, (_iProgram)
-    ld (hl), #OP_WAVE_ON
+    ld c, #OP_WAVE_ON
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr z, 200$
+    ld a, (_iSamples)                   ; one value: nothing to taper over
+    dec a
+    jp z, 30$
+    ld c, #OP_TAPER_ON
+200$: ld hl, (_iProgram)
+    ld (hl), c
     inc hl
     call gs_atPtr
     inc de
@@ -1289,7 +1510,11 @@ gs_build:
     and a, #GSL_STRIP_WAVE
     jr z, 31$
     ld (hl), #OP_WAVE_OVER              ; with a wave over it
-    inc hl
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr z, 24$
+    ld (hl), #OP_TAPER_OVER
+24$: inc hl
 25$: ld a, (_waves)
     ld (hl), a
     inc hl
@@ -1297,7 +1522,20 @@ gs_build:
     ld (hl), a
     inc hl
     ld (_iProgram), hl
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr nz, 26$
     call gs_wave
+    jr 32$
+26$: ld de, (_iRoom)
+    ld (hl), e
+    inc hl
+    ld (hl), d
+    inc hl
+    ld (_iProgram), hl
+    call gs_taper
+    or a, a
+    ret nz                              ; it does not fit
     jr 32$
 30$: ld hl, (_iProgram)                 ; one value: that of the strip
     ld (hl), #OP_UNIFORM
@@ -1324,7 +1562,7 @@ gs_build:
 
     ; ---- a wave: its px for each phase, and the steps of its phase ---------
 gs_wave:
-    ld a, (_waves)                      ; its px: waveRam + 256 w
+    ld a, (_iPage)                      ; its px: that page of waveRam
     add a, #>_waveRam
     ld d, a
     ld e, #<_waveRam
@@ -1368,6 +1606,24 @@ gs_wave:
     inc de
     inc hl
     djnz 3$
+    ld hl, #_waveRam + 128              ; its page, for (ix + <waveRam)
+    ld a, (_iPage)
+    add a, h
+    ld e, a
+    ld a, (_iPage)
+    dec a
+    ld (_iPage), a
+    ld a, (_waves)
+    ld hl, #_wPage
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld (hl), e
+
+    ; the phase of a wave, and its steps: a value on, a frame on
+gs_phase:
     ld de, #0
     ld hl, #_wPhase
     call gs_putW                        ; its phase: 0
@@ -1382,6 +1638,7 @@ gs_wave:
     inc e
 4$: call gs_div24
     ex de, hl
+    ld (_tPer), de
     ld hl, #_wPerSample
     call gs_putW
     ld hl, (_iWaveAt)
@@ -1406,23 +1663,290 @@ gs_wave:
     jr z, 5$
     ld a, #1
     ld (_moving), a
-5$: ex de, hl
+5$: xor a, a
+    ld (_tBack), a
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_TAPER
+    jr z, 6$
+    bit 7, h                            ; a tapered wave goes round the shorter
+    jr z, 6$                            ; way: its steps in that order
+    call gs_negHL
+    ld a, #(TURN / 2 - 1)
+    ld (_tBack), a
+6$: ex de, hl
     ld hl, #_wPerFrame
     call gs_putW
-    ld hl, #_waveRam + 128              ; its page, for (ix + <waveRam)
-    ld a, (_waves)
-    add a, h
-    ld e, a
     ld hl, #_waves
-    ld a, (hl)
     inc (hl)
-    ld hl, #_wPage
-    add a, l
+    ret
+
+    ; ---- a tapered wave: its room (see waveRam). A the answer ----------------
+    ; A value reaches a px at a phase of its quarter of the sine, where its
+    ; height - in 2048ths of 127 px, from that of the top to that of the last in
+    ; proportion - times the sine comes to it, rounded; it loses it at that
+    ; phase from the end of the half turn, and the other half is the same,
+    ; negated. Each phase falls between two steps of the turn: a pass over the
+    ; values counts the changes of each step, and another, once it is known
+    ; that they fit, puts them in. segTable, not yet made, has the counts and
+    ; where each step is up to
+gs_taper:
+    call gs_phase
+    ld a, (_iSamples)
+    cp a, #(TAPER_MAX + 1)
+    jp nc, gs_taperFull
+    ld hl, (_iWaveAt)
+    ld a, (hl)
+    call gs_height
+    ld (_tTop), hl
+    push hl
+    ld hl, (_iWaveAt)
+    ld de, #4
+    add hl, de
+    ld a, (hl)
+    call gs_height
+    ld (_tBottom), hl
+    pop de
+    or a, a
+    sbc hl, de
+    push af
+    call c, gs_negHL
+    call gs_shl7
+    ld e, #0
+    ld a, (_iSamples)
+    dec a
+    ld c, a
+    call gs_div24
+    pop af
+    call c, gs_negHL
+    ld (_tStep), hl                     ; the step of the height, a value on
+    xor a, a
+    ld (_tPass), a
+    ld hl, #_segTable + TURN
+    ld b, #(TURN / 2)
+1$: ld (hl), a
+    inc hl
+    djnz 1$
+    call gs_taperPass                   ; the changes of each step
+    ld hl, (_iRoom)
+    ld de, #TAPER_HEAD
+    add hl, de
+    ld a, (_iSamples)
+    ld e, a
+    add hl, de                          ; past its px: the changes
+    push hl
+    ex de, hl
+    ld ix, #_segTable
+    ld hl, #_segTable + TURN
+    ld b, #(TURN / 2)
+2$: ld 0 (ix), e                        ; where those of each step go
+    ld 1 (ix), d
+    inc ix
+    inc ix
+    ld a, (hl)
+    inc hl
+    inc a                               ; and a 0 after them
+    add a, e
+    ld e, a
+    jr nc, 3$
+    inc d
+3$: djnz 2$
+    ld hl, (_iRoomEnd)
+    or a, a
+    sbc hl, de
+    pop bc
+    jp c, gs_taperFull                  ; past the room
+    ld hl, (_iRoom)
+    ld (hl), #0                         ; at the first step
+    inc hl
+    ld (hl), c                          ; the changes to the next: the first
+    inc hl
+    ld (hl), b
+    inc hl
+    ld (hl), c
+    inc hl
+    ld (hl), b
+    inc hl                              ; its px, and the changes: 0, all of them
+5$: ld (hl), #0
+    inc hl
+    ld a, l
+    cp a, e
+    jr nz, 5$
+    ld a, h
+    cp a, d
+    jr nz, 5$
+    ld (_tNext), hl
+    ld a, #1
+    ld (_tPass), a
+    call gs_taperPass                   ; then each in its place
+    ld hl, (_tNext)
+    ld (_iRoom), hl                     ; the room of the next
+    xor a, a
+    ret
+
+    ; a pass over its values: their changes counted, or, the second, in place,
+    ; and their px at the first step
+gs_taperPass:
+    ld hl, (_tTop)
+    call gs_shl7
+    ld de, #64
+    add hl, de
+    ld (_tHeight), hl
+    ld hl, #0x0080
+    ld (_tPhase), hl
+    ld hl, (_iRoom)
+    ld de, #TAPER_HEAD
+    add hl, de
+    ld (_tPx), hl
+    xor a, a
+    ld (_tValue), a
+1$: ld hl, #_tValue                     ; a value: from 1
+    inc (hl)
+    ld de, (_tBottom)
+    ld a, (_iSamples)
+    cp a, (hl)
+    jr z, 3$                            ; the last: its height exact
+    ld hl, (_tHeight)
+    add hl, hl
+    ld e, h
+    ld a, #0
+    adc a, a
+    ld d, a
+3$: ld ix, #_quarterSine
+    ld hl, #0
+    ld bc, #0x7F04                      ; B: the sines, 1 to 127. C: the high byte
+4$: add hl, de                          ; of the height times one that makes a px
+    ld a, h
+    cp a, c
+    jr nc, 10$
+5$: djnz 4$
+    ld hl, (_tPx)                       ; half a turn of its changes takes its px
+    ld a, (_tPass)                      ; to their opposite: they are half of
+    or a, a                             ; that, negated
+    jr z, 6$
+    xor a, a
+    sub a, (hl)
+    sra a
+    ld (hl), a
+6$: inc hl
+    ld (_tPx), hl
+    ld hl, (_tHeight)
+    ld de, (_tStep)
+    add hl, de
+    ld (_tHeight), hl
+    ld hl, (_tPhase)
+    ld de, (_tPer)
+    add hl, de
+    ld (_tPhase), hl
+    ld a, (_tValue)
+    ld hl, #_iSamples
+    cp a, (hl)
+    jr nz, 1$
+    ret
+
+10$: push hl                            ; a px more from the phase, in the first
+    push de                             ; quarter, of that sine, and less from
+    push bc                             ; 129 less it
+    ld a, #128
+    sub a, b
+11$: cp a, 0 (ix)
+    jr z, 12$
+    jr c, 12$
+    inc ix
+    jr 11$
+12$: .db 0xDD, 0x7D                     ; ld a, ixl
+    sub a, #<_quarterSine
+    ld c, a                             ; C: the phase, 1 to 64
+    ld a, (_tPhase + 1)
+    ld b, a
+    ld a, c
+    sub a, b
+    dec a
+    call 20$
+    ld a, c
+    add a, b
+    neg
+    call 20$
+    pop bc
+    pop de
+    pop hl
+    ld a, c
+    add a, #8
+    ld c, a
+    jr 5$
+
+    ; a change, up, A half steps of the turn after the first step of the value:
+    ; of the step that is, or, in the second half of the turn, of the one half a
+    ; turn before, down. The other way round the turn, from the last step back,
+    ; what goes up comes down, and in the other half: up again
+20$: ld e, a
+    and a, #0x80
+    ld d, a
+    ld a, (_tBack)
     ld l, a
-    adc a, h
-    sub a, l
+    ld a, e
+    rrca
+    xor a, l
+    and a, #(TURN / 2 - 1)
+    ld l, a
+    ld a, (_tPass)
+    or a, a
+    jr nz, 22$
+    ld a, l
+    add a, #<(_segTable + TURN)
+    ld l, a
+    ld a, #>(_segTable + TURN)
+    adc a, #0
     ld h, a
+    inc (hl)
+    ret
+22$: ld a, l
+    add a, a
+    add a, #<_segTable
+    ld l, a
+    ld a, #>_segTable
+    adc a, #0
+    ld h, a
+    ld a, (_tValue)
+    or a, d
+    ld e, (hl)
+    inc hl
+    ld d, (hl)
+    ld (de), a
+    inc de
+    ld (hl), d
+    dec hl
     ld (hl), e
+    ld hl, (_tPx)
+    inc (hl)
+    rlca
+    ret nc
+    dec (hl)
+    dec (hl)
+    ret
+
+gs_taperFull:
+    ld a, #GSL_STRIPS_TOO_MANY
+    ret
+
+    ; HL: A px (0 to 31) in 2048ths of 127, rounded
+gs_height:
+    add a, a
+    add a, a
+    add a, a
+    ld h, a
+    ld l, #63
+    ld e, #0
+    ld c, #127
+    jp gs_div24
+
+    ; HL (0 to 500) times 128
+gs_shl7:
+    srl h
+    rr l
+    ld a, #0
+    rra
+    ld h, l
+    ld l, a
     ret
 
     ; ---- the chain: the dummies of the VBlank, and the counts --------------

@@ -44,17 +44,35 @@ BYTES_PER_DEF = {2: 8, 4: 32, 8: 128}
 # strip tables (GSXStrips.h)
 STRIPS_V2        = 0xF2            # a version 2 table's first byte
 STRIPS_MAX       = {1: 8, 2: 16}   # strips in a table, by version
-STRIP_MODE, STRIP_GRADIENT, STRIP_WAVE, STRIP_HALF = 0x03, 0x04, 0x08, 0x10
+STRIP_MODE, STRIP_GRADIENT, STRIP_WAVE, STRIP_HALF, STRIP_TAPER = 0x03, 0x04, 0x08, 0x10, 0x20
 IRQS_MAX         = 128             # line interrupts a frame: one per line the scroll changes on
 GRADIENTS_MAX    = 8
 WAVES_MAX        = 2
 WAVE_MAX_PX      = 31
+WAVE_ROOM        = 512             # bytes of RAM for the waves...
+WAVE_PX          = 256             # ...of which a plain one's px take these
+TAPER_VALUES_MAX = 127
 SCREEN_LINES     = 192
 SCREEN_ROWS      = 24
 
 def fail(msg): sys.exit(f"error: {msg}")
 
 def word(b, o): return b[o] | (b[o+1] << 8)
+
+def taper_room(top, bottom, values):
+    """The bytes of the waves' RAM a tapered wave takes: 69, its values, and
+    twice the px each one reaches. Worked out as GSL_stripsInit does, integer
+    for integer: a height in 2048ths of 127 px, and 7 bits more from value to
+    value."""
+    w0, w1 = (top * 2048 + 63) // 127, (bottom * 2048 + 63) // 127
+    step = (abs(w1 - w0) * 128) // (values - 1)
+    if w1 < w0: step = -step
+    room, w = 69 + values, w0 * 128 + 64
+    for i in range(values):
+        height = w1 if i == values - 1 else w >> 7
+        room += 2 * (((height * 127 >> 8) + 4) >> 3)
+        w += step
+    return room
 
 def strip_table(t):
     """Strip table t checked as GSL_stripsInit checks it, in its order:
@@ -74,22 +92,27 @@ def strip_table(t):
         i += 4
         if (line != 0) if k == 0 else (line <= strips[-1][0] or line >= SCREEN_LINES):
             return "strip table: lines must start at 0 and go down the screen", None
-        known = STRIP_MODE | STRIP_GRADIENT | STRIP_WAVE | STRIP_HALF if v == 2 else STRIP_MODE
+        known = STRIP_MODE | STRIP_GRADIENT | STRIP_WAVE | STRIP_HALF | STRIP_TAPER if v == 2 else STRIP_MODE
         if flags & STRIP_MODE == 3 or flags & ~known & 0xFF:
             return "strip table: modes are 0, 1 and 2, and a flag that doesn't exist", None
+        if flags & (STRIP_TAPER | STRIP_WAVE) == STRIP_TAPER:
+            return "strip table: a strip tapered with no wave", None
         if flags & STRIP_GRADIENT:
             i += 2
+        wave = None
         if flags & STRIP_WAVE:
-            if len(t) < i + 4: return "strip table: shorter than its strips", None
-            if not 1 <= t[i] <= WAVE_MAX_PX or t[i + 1] < 2:
+            size = 5 if flags & STRIP_TAPER else 4
+            if len(t) < i + size: return "strip table: shorter than its strips", None
+            wave = (t[i], t[i + 4] if flags & STRIP_TAPER else t[i], t[i + 1])
+            if not 1 <= max(wave[:2]) <= WAVE_MAX_PX or wave[2] < 2:
                 return f"strip table: a wave of 1 to {WAVE_MAX_PX} px, 2 lines long or more", None
             if waves == WAVES_MAX: return f"strip table: {WAVES_MAX} waves at the most", None
             waves += 1
-            i += 4
-        strips.append((line, flags))
+            i += size
+        strips.append((line, flags, wave))
     if len(t) != i: return "strip table: its size does not match its strips", None
-    irqs = gradients = 0
-    for k, (line, flags) in enumerate(strips):
+    irqs = gradients = room = 0
+    for k, (line, flags, wave) in enumerate(strips):
         end = strips[k + 1][0] if k + 1 < n else SCREEN_LINES
         per_line = flags & (STRIP_GRADIENT | STRIP_WAVE)
         step = (2 if flags & STRIP_HALF else 1) if per_line else end - line
@@ -97,8 +120,15 @@ def strip_table(t):
         irqs += values - (1 if line == 0 else 0)
         if flags & STRIP_GRADIENT and values >= 2:
             gradients += 1
+        if wave and not flags & STRIP_TAPER:
+            room += WAVE_PX
+        elif wave and values > TAPER_VALUES_MAX:
+            return f"strip table: a tapered wave of {values} values, {TAPER_VALUES_MAX} at the most", None
+        elif wave and values >= 2:
+            room += taper_room(wave[0], wave[1], values)
     if irqs > IRQS_MAX: return f"strip table: {irqs} line interrupts, {IRQS_MAX} at the most", None
     if gradients > GRADIENTS_MAX: return f"strip table: {GRADIENTS_MAX} gradients at the most", None
+    if room > WAVE_ROOM: return f"strip table: its waves take {room} bytes of RAM, {WAVE_ROOM} at the most", None
     return None, n
 
 p = argparse.ArgumentParser()

@@ -1,8 +1,8 @@
 # gsxlib_strips_test
 
-**A checking ROM for GSXStrips** ([PARALLAX.md §7](../../GSXLib/PARALLAX.md)): the strips runtime over a set of strip tables - version 1 (tile rows, each mode) and version 2 (strips on any line, gradients in each mode, waves, a value every line or every 2, the edge cases of the line counter's chain, the most a table holds, and a table for each thing it must refuse) - over a plain pattern of bars, the window's x on a fixed script: steps both ways, stops, the biggest step, jumps short and long. GSXStrips needs no map, only the window's x, so the ROM writes the name table once and moves nothing but the strips.
+**A checking ROM for GSXStrips** ([PARALLAX.md §7](../../GSXLib/PARALLAX.md)): the strips runtime over a set of strip tables - version 1 (tile rows, each mode) and version 2 (strips on any line, gradients in each mode, waves and tapered waves, a value every line or every 2, the edge cases of the line counter's chain, the most a table holds, and a table for each thing it must refuse) - over a plain pattern of bars, the window's x on a fixed script: steps both ways, stops, the biggest step, jumps short and long. GSXStrips needs no map, only the window's x, so the ROM writes the name table once and moves nothing but the strips.
 
-The script is fixed so a headless run can follow every frame: ONIKIRI's `smsprof` runs this ROM against a model of GSXStrips written in Python, integer for integer, and checks, frame by frame, the lines the counter runs out on, every count and every scroll value the VBlank and the interrupts write, and when each is written (it must show from the next line: well within the ~224 cycles measured by [gsxlib_line_timing](../gsxlib_line_timing/README.md)); against the ideal worked out on its own from each table, that every gradient's first and last lines are exact and those between within a pixel; and that GSL_stripsInit answers each table as the model does.
+The script is fixed so a headless run can follow every frame: ONIKIRI's `smsprof` runs this ROM against a model of GSXStrips written in Python, integer for integer, and checks, frame by frame, the lines the counter runs out on, every count and every scroll value the VBlank and the interrupts write, and when each is written (it must show from the next line: well within the ~224 cycles measured by [gsxlib_line_timing](../gsxlib_line_timing/README.md)); against the ideal worked out on its own from each table, that every gradient's first and last lines are exact and those between within a pixel, and every wave's within a pixel or two of the sine of its line's height; and that GSL_stripsInit answers each table as the model does.
 
 | # | Table | |
 |---|---|---|
@@ -17,12 +17,20 @@ The script is fixed so a headless run can follow every frame: ONIKIRI's `smsprof
 | 8 | v2 strip on line 1, the next on 10 | a dummy after the first |
 | 9 | v2 all at once: 123 interrupts | |
 | 10 | v2, the most: 16 strips, 8 gradients (each mode, rising, falling, past 0), a wave of 31 px and 2 lines, a strip on line 191 | |
-| 11-13 | too many interrupts (140 lines a value each), waves (3), gradients (9) | refused |
-| 14-17 | lines: not ascending, not from 0, v1 row 24, line 192 | refused |
-| 18-20 | flags: mode 3, one there is none of, a v2 flag in a v1 table | refused |
-| 21-23 | count: none, 9 in v1, 17 | refused |
-| 24-26 | a wave: no amplitude, 32 px, 1 line long | refused |
-| 27 | the playfield alone | nothing to run |
+| 11 | v2 a lake: a gradient with a tapered wave, 0 to 4 px | water |
+| 12 | v2 tapered wave, 5 px to 0, its crests up, every 2 lines, on a strip that drifts | |
+| 13 | v2 two tapered waves, their crests a third of a turn a frame and more | the shorter way round |
+| 14-15 | v2 a tapered wave and a plain one, either first (14: to the byte, the room the plain one leaves) | |
+| 16 | v2 tapered wave, 0 to 4 px on 89 lines | the whole room, to the byte |
+| 17 | v2 tapered waves: the tallest, on 2 lines, its crests half a turn a frame; one that stands still | |
+| 18 | v2 tapered waves of one value | none at all |
+| 19-21 | too many interrupts (140 lines a value each), waves (3), gradients (9) | refused |
+| 22-25 | lines: not ascending, not from 0, v1 row 24, line 192 | refused |
+| 26-28 | flags: mode 3, one there is none of, a v2 flag in a v1 table | refused |
+| 29-31 | count: none, 9 in v1, 17 | refused |
+| 32-34 | a wave: no amplitude, 32 px, 1 line long | refused |
+| 35-41 | a tapered wave: no wave, no amplitude at either end, 32 px, three waves, a byte over the room by itself and beside a plain one, 128 values | refused |
+| 42 | the playfield alone | nothing to run |
 
 The camera starts at x = 40000, so that each init's first update - a jump from 0 - is longer than 32767 px, and the script jumps 200, 157 and 35000 px both ways: a jump goes the whole way between the two x, 0..65535.
 
@@ -43,6 +51,7 @@ It links `GSXLib/src`'s `GSXStrips.lib` and `crt0_strips.rel` (build them first:
 | Script | |
 |---|---|
 | `python check.py` | every table against the model, frame by frame, and against the ideal: `all as modelled`, or the first frame off and what was |
+| `python fuzz.py [tables] [frames each] [seed]` | tables at random, good ones and ones with something wrong, poked into the ROM's RAM: the same checks, and that `GSXLib/viewer/patch_rom.py` refuses what `GSL_stripsInit` does, and only that |
 | `python cost.py` | cycles a frame, table by table: the update moving (the most is a jump's) and still, the line interrupts |
 | `python jumpcost.py [table ...]` | cycles each jump of the script takes |
 | `python prof.py [table]` | where the update's cycles go, function by function |
