@@ -245,7 +245,8 @@ static const unsigned char t_shortWave[] = {GSL_STRIPS_V2, 2,
 
 /* refused, a tapered wave: no wave, no amplitude at either end, 32 px at the
    last line, three waves with it, a byte more than the room, the same beside
-   a plain wave, 128 values */
+   a plain wave (which ends on line 110: the room is all that is over), 128
+   values */
 static const unsigned char t_taperBare[] = {GSL_STRIPS_V2, 2,
   0, 0, W(0x0100),
   50, GSL_STRIP_GRADIENT | GSL_STRIP_TAPER, W(0x0100), W(0x0080)};
@@ -264,11 +265,12 @@ static const unsigned char t_taperFull[] = {GSL_STRIPS_V2, 3,
   0, 0, W(0x0100),
   100, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 5,
   174, 0, W(0x0100)};
-static const unsigned char t_taperBeside[] = {GSL_STRIPS_V2, 4,
+static const unsigned char t_taperBeside[] = {GSL_STRIPS_V2, 5,
   0, 0, W(0x0100),
   50, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 3,
   98, 0, W(0x0100),
-  100, GSL_STRIP_WAVE, W(0x0100), 4, 16, W(0x0010)};
+  100, GSL_STRIP_WAVE, W(0x0100), 4, 16, W(0x0010),
+  110, 0, W(0x0100)};
 static const unsigned char t_taperLong[] = {GSL_STRIPS_V2, 2,
   0, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 1,
   128, 0, W(0x0100)};
