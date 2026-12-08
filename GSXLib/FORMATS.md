@@ -116,10 +116,11 @@ The complete specification (layouts per size, subcell indexing, reading code, ed
 |---|---|---|---|
 | Min map width (engine reads a strip of screen+1 metatiles) | 17 mt (272 px) | 9 mt (288 px) | 5 mt (320 px) |
 | Min map height (the 224 px nametable is fully populated) | 14 mt (224 px) | 7 mt (224 px) | 4 mt (256 px) |
+| Min map height, sideways-only modules (`GSXLib_MTn_H.rel`: the screen's 24 rows) | 12 mt (192 px) | 6 mt (192 px) | 3 mt (192 px) |
 | Max `GSL_metatileUpdate`/`Custom` calls per frame | 8 | 4 | 2 |
 | Scroll speed (per `GSL_scroll` axis component) | -8..+8 px | -8..+8 px | -8..+8 px |
 
-The window position passed to `GSL_positionWindow` must keep the whole screen inside the map: `0 ≤ x ≤ WidthInPixels-256`, `0 ≤ y ≤ HeightInPixels-192`.
+The window position passed to `GSL_positionWindow` must keep the whole screen inside the map: `0 ≤ x ≤ WidthInPixels-256`, `0 ≤ y ≤ HeightInPixels-192`. The sideways-only modules keep y at 0 whatever is passed: a map taller than 192 px shows its top rows, and `VerticalAddition` goes unused.
 
 ---
 
@@ -127,3 +128,4 @@ The window position passed to `GSL_positionWindow` must keep the whole screen in
 
 * MT2 data ⇄ GSLib 1.0 data: identical (the OptionByte size code is new but optional, and GSLib ignores that byte too).
 * The `GSL_*` API is identical across GSXLib variants and GSLib itself: a game switches metatile size by relinking and regenerating data only.
+* The sideways-only modules take the same data as the full ones, and the same calls (y ignored): a map tall enough for the full modules runs on either, and one 192 px tall on the sideways-only ones with no padding.

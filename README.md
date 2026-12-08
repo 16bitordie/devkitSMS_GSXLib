@@ -119,7 +119,7 @@ GSLib (the General Scroll Library, originally written by Psidum) is a general pu
 ```
 * read the GSLib [documentation](https://github.com/sverx/devkitSMS/blob/master/GSLib/README.md) for the API and the required data formats, and check the `examples/gslib_scroll` example for a complete working program.
 
-note: **GSXLib** (in the GSXLib folder) is a generalized version of GSLib supporting metatiles of 2×2, 4×4 *or* 8×8 tiles, selected at compile time by linking the matching module (`GSXLib_MT2.rel` / `GSXLib_MT4.rel` / `GSXLib_MT8.rel`) - same `GSL_*` API, zero runtime overhead (the 2×2 variant generates code identical to GSLib). See its [documentation](https://github.com/sverx/devkitSMS/blob/master/GSXLib/README.md) and [data formats](https://github.com/sverx/devkitSMS/blob/master/GSXLib/FORMATS.md), and check the `examples/gsxlib_scroll` example.
+note: **GSXLib** (in the GSXLib folder) is a generalized version of GSLib supporting metatiles of 2×2, 4×4 *or* 8×8 tiles, selected at compile time by linking the matching module (`GSXLib_MT2.rel` / `GSXLib_MT4.rel` / `GSXLib_MT8.rel`) - same `GSL_*` API, zero runtime overhead (the 2×2 variant is GSLib's code but for a few fixes), plus sideways-only modules (`GSXLib_MTn_H.rel`) for maps that only scroll left and right. See its [documentation](https://github.com/sverx/devkitSMS/blob/master/GSXLib/README.md) and [data formats](https://github.com/sverx/devkitSMS/blob/master/GSXLib/FORMATS.md), and check the `examples/gsxlib_scroll` example.
 
 ### How to add external data into your ROM:
 
@@ -240,6 +240,7 @@ The `examples` folder contains a few complete buildable programs:
 * `gslib_scroll` - smooth 8-way scrolling of a large map using GSLib
 * `gslib_demo` - Psidum's original GSLib demo: a small Zelda-style playable example with scrolling, metatile collisions, runtime map updates, sprites and PSG music
 * `gsxlib_scroll` - the GSXLib test bench: the same scrolling program built against the 2×2, 4×4 and 8×8 metatile variants (three ROMs showing a pixel-identical background, with border raster bands to compare the engine cost)
+* `gsxlib_sideways` - GSXLib's sideways-only modules on a stage one screen tall, with no rows of padding: the same screen as the full modules, a column a fifth cheaper (border raster bands and a headless check against the full modules)
 * `gsxlib_demo` - the playable gslib_demo ported to GSXLib 4×4 metatiles, keeping the 16×16 gameplay granularity through per-quadrant properties/destruction tables
 * `gsxlib_parallax` - raster parallax strips (VDP line interrupt) over a GSXLib background: three bands scrolling at different speeds
 * `gsxlib_linescroll` - per-line raster effects over a GSXLib playfield using 2-scanline strips: four ROMs from one source (water wobble, flow gradient, elastic, layered parallax)

@@ -11,6 +11,13 @@
    (GSXLib_MT2.rel / GSXLib_MT4.rel / GSXLib_MT8.rel)
    and providing data in the corresponding format
    (see FORMATS.md). No game code changes needed.
+
+   For maps that only scroll left and right, the
+   sideways-only modules (GSXLib_MT2_H.rel /
+   GSXLib_MT4_H.rel / GSXLib_MT8_H.rel) keep the
+   window at y 0 and bring in columns of the screen's
+   24 rows only: cheaper, and a map one screen
+   (192 px) tall needs no padding
    ************************************************** */
 
 #ifndef GSXLIB_H_
@@ -27,7 +34,8 @@ void GSL_initializeMap (const void *scrolltable, const void *metatiles) __sdccca
    coordinates inside the map. To be called after GSL_initializeMap
    and before GSL_refreshVDP. It sets the scroll registers with
    interrupts off, and leaves them on or off as it found them: no
-   di/ei needed around it */
+   di/ei needed around it. The sideways-only modules ignore y: the
+   window stays at the top of the map */
 void GSL_positionWindow (unsigned int x, unsigned int y) __sdcccall(0);
 
 /* redraw the whole screen contents (the VDP nametable).
@@ -40,7 +48,8 @@ void GSL_refreshVDP (void);
 /* request a scroll of (x,y) pixels - both values should be in the
    -8 to +8 range. Call this once per frame *during active display*:
    it updates the engine status and prepares the buffers that
-   GSL_VBlank will later write to the VDP */
+   GSL_VBlank will later write to the VDP. The sideways-only modules
+   ignore y */
 void GSL_scroll (signed char x, signed char y) __sdcccall(0);
 
 /* write the pending updates (rows/columns/metatiles and the

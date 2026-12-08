@@ -20,6 +20,15 @@
 #define GSL_METATILE_SIZE               2
 #endif
 
+/* ************************************************************************
+   Sideways-only build: define GSL_HORIZONTAL_ONLY (the GSXLib_MTn_H.rel
+   modules) for maps that only scroll left and right. The window's y
+   stays 0, so a column is the screen's 24 rows instead of the name
+   table's 28, no row ever comes in, and the vertical scroll's code is
+   left out. Maps are one screen (192 px) tall or more: the top 192 px
+   show.
+   ************************************************************************ */
+
 #if GSL_METATILE_SIZE == 2
 #define GSL_ID_MASK_HIGH                7    // packed ID & this = high byte of id*8
 #define GSL_ID_MASK_LOW                 248  // packed ID & this = low byte of id*8
@@ -80,7 +89,20 @@
 #define GSL_MetatileUpdatesAddress      #_GSL_RAM + 42 // dw
 #define GSL_CollisionCount              #_GSL_RAM + 44 // db
 #define GSL_Offset                      #_GSL_RAM + 45 //
+#ifdef GSL_HORIZONTAL_ONLY
+#define GSL_NATColumnBuffer             #_GSL_RAM + 47 // dsb 48      ; 24 rows, at any metatile size
 #if GSL_METATILE_SIZE == 8
+#define GSL_NATRowBuffer                #_GSL_RAM + 95 // dsb 80
+#define GSL_MetatileUpdates             #_GSL_RAM + 175// dsb 260
+#else
+#define GSL_NATRowBuffer                #_GSL_RAM + 95 // dsb 72
+#if GSL_METATILE_SIZE == 2
+#define GSL_MetatileUpdates             #_GSL_RAM + 167// dsb 80
+#else
+#define GSL_MetatileUpdates             #_GSL_RAM + 167// dsb 136
+#endif
+#endif
+#elif GSL_METATILE_SIZE == 8
 #define GSL_NATColumnBuffer             #_GSL_RAM + 47 // dsb 80
 #define GSL_NATRowBuffer                #_GSL_RAM + 127// dsb 80
 #define GSL_MetatileUpdates             #_GSL_RAM + 207// dsb 260     ; 130 bytes per update, 2 updates max
@@ -95,7 +117,15 @@
 #endif
 
 // #GSL_VerticalAddition = *((unsigned int*)(&scrolltable + 5));
+#ifdef GSL_HORIZONTAL_ONLY
 #if GSL_METATILE_SIZE == 2
+unsigned char GSL_RAM[247];
+#elif GSL_METATILE_SIZE == 4
+unsigned char GSL_RAM[303];
+#else
+unsigned char GSL_RAM[435];
+#endif
+#elif GSL_METATILE_SIZE == 2
 unsigned char GSL_RAM[263];
 #elif GSL_METATILE_SIZE == 4
 unsigned char GSL_RAM[319];
@@ -370,6 +400,9 @@ GSL_InitialiseMap:          ; == Store MetatileTable Address
  * @in bc: Y
  */
 GSL_PositionWindow:         ; == Store (x, y) in ram
+#ifdef GSL_HORIZONTAL_ONLY
+                            ld bc, #0                           ; sideways only: the window stays at y 0
+#endif
                             ld (#GSL_Y), bc
                             ld (#GSL_X), hl
 
@@ -633,7 +666,11 @@ GSL_refreshVDP:           ; == Set VDP Nametable Pointer
                             sub #28
                             ld (#GSL_NATColumnBuffer), a
 
+#ifdef GSL_HORIZONTAL_ONLY
+                            ld a, #24                           ; the rows of the screen (y is 0: none wraps)
+#else
                             ld a, #28
+#endif
                             ld (#GSL_NATColumnBuffer + 1), a
 
 
@@ -1166,7 +1203,15 @@ _unrollMetaTileRow:         ld l, 0 (iy)                        ; == Resolve met
  * @in ixl: X offset, needed to identify which column in metatile to extract.
  */
 _unrollColumnForNTUpdate:   ld de, #GSL_NATColumnBuffer
+#ifdef GSL_HORIZONTAL_ONLY
 #if GSL_METATILE_SIZE == 2
+                            ld c, #12*#4                        ; the 24 rows from the top: whole metatiles
+#elif GSL_METATILE_SIZE == 4
+                            ld c, #6*#8
+#else
+                            ld c, #3*#16
+#endif
+#elif GSL_METATILE_SIZE == 2
                             ld c, #15*#4
 #elif GSL_METATILE_SIZE == 4
                             ld c, #8*#8
@@ -1392,6 +1437,7 @@ _leftScrolltableCheck:      ; == Check for BufferTable Boundary Cross
 
 
 _yScroll:                   ; == Check Up / Down Scroll...
+#ifndef GSL_HORIZONTAL_ONLY
                             ld a, (#GSL_YUpdateRequest)
                             and a
                             jp z, _processUpdateBuffers          ; no value = no vertical scroll
@@ -1503,6 +1549,7 @@ _upScrolltableCheck:        ; == Check for BufferTable Boundary Cross
                             xor a
                             sbc hl, bc
                             ld (#GSL_ScrolltableCurrentPosition), hl
+#endif
 
 
 _processUpdateBuffers:
@@ -1570,6 +1617,9 @@ _createXOffset:             rrca
 
 
 _updateY:                   ; == Left / Right Scroll Occur?
+#ifdef GSL_HORIZONTAL_ONLY
+                            ret                                 ; sideways only: no row ever comes in
+#else
                             ld a, (#GSL_YUpdateStatus)
                             or a
                             ret z
@@ -1665,6 +1715,7 @@ _updateBufferUp:            ; == NameTable Update Required?
                             ld (#GSL_NametableUpdateRow), hl
 
                             ret
+#endif
 
 
 
@@ -1674,6 +1725,7 @@ _updateBufferUp:            ; == NameTable Update Required?
  * - Not Active Display Safe!
  */
 GSL_VBlankRoutine:          ; == Check if row update required.
+#ifndef GSL_HORIZONTAL_ONLY
                             ld a, (#GSL_YUpdateStatus)
                             and a
                             jp z, _updateColumn
@@ -1751,6 +1803,7 @@ _rowExtractJumpAddress:     ; == Extract Jump Location from LUT and store in IY
                             ex de, hl
                             ld c, #VDP_DATA_PORT
                             call IYJump
+#endif
 
 _updateColumn:              ; == Check if row update required.
                             ld a, (#GSL_XUpdateStatus)
@@ -1764,6 +1817,12 @@ _updateColumn:              ; == Check if row update required.
                             ld c, #VDP_CONTROL_PORT
                             exx
                             ld c, #VDP_DATA_PORT
+#ifdef GSL_HORIZONTAL_ONLY
+                            ; == y is 0: the column is the 24 rows of the screen, the buffer from its start, in
+                            ; one write that wraps nowhere.
+                            ld hl, #GSL_NATColumnBuffer
+                            call _UnrolledColumnWrites24
+#else
 
                             ; == Construct LUT address For First Write
                             ld a, (#GSL_Y224)
@@ -1827,6 +1886,7 @@ _columnExtractJumpAddress:  ; == Extract Jump Location from LUT and store in IY
                             ex de, hl
                             ld c, #VDP_DATA_PORT
                             call IYJump
+#endif
 
 _MetatileUpdates:            ; == Check if Metatile Updates are Required.
                             ld a, (#GSL_MetatileUpdatesCount)
@@ -2146,6 +2206,7 @@ IYJump:                     jp (iy)
                             ret
 
 
+#ifndef GSL_HORIZONTAL_ONLY
 /* == Unrolled VDP Row Write
  * Used to speed write rows of data on VBlank row update.
  */
@@ -2215,13 +2276,16 @@ IYJump:                     jp (iy)
                             outi
 
 _UnrolledRowWrites:         ret
+#endif
 
 
 
 
 /* == Unrolled VDP Column Write
  * Used to speed write columns of data on VBlank row update.
+ * 28 rows, the sideways-only build's 24 from _UnrolledColumnWrites24.
  */
+#ifndef GSL_HORIZONTAL_ONLY
                             exx
                             out (c), l
                             out (c), h
@@ -2250,6 +2314,9 @@ _UnrolledRowWrites:         ret
                             exx
                             outi
                             outi
+#else
+_UnrolledColumnWrites24:
+#endif
                             exx
                             out (c), l
                             out (c), h
@@ -2428,6 +2495,8 @@ __endasm;
 
 
 
+#ifndef GSL_HORIZONTAL_ONLY
+/* where the VBlank's column and row writes jump in: the sideways-only build has none */
 const unsigned int GSL_LUTColumnUpdate[] =
 {
   0xFECC, 0xFED7, 0xFEE2, 0xFEED, 0xFEF8, 0xFF03, 0xFF0E, 0xFF19, 0xFF24, 0xFF2F, 0xFF3A, 0xFF45, 0xFF50, 0xFF5B, 0xFF66, 0xFF71,
@@ -2443,3 +2512,4 @@ const unsigned int GSL_LUTRowUpdate[] =
   0xFFFC, 0xFFF8, 0xFFF4, 0xFFF0, 0xFFEC, 0xFFE8, 0xFFE4, 0xFFE0, 0xFFDC, 0xFFD8, 0xFFD4, 0xFFD0, 0xFFCC, 0xFFC8, 0xFFC4, 0xFFC0,
   0xFFBC, 0xFFB8, 0xFFB4, 0xFFB0, 0xFFAC, 0xFFA8, 0xFFA4, 0xFFA0, 0xFF9C, 0xFF98, 0xFF94, 0xFF90, 0xFF8C, 0xFF88, 0xFF84, 0xFF80
 };
+#endif

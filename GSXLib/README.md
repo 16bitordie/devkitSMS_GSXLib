@@ -24,6 +24,21 @@ The API is **exactly the same `GSL_*` API as GSLib** (see [GSXLib.h](src/GSXLib.
 
 Switching size later means relinking against another module and regenerating the data: no game code changes.
 
+### Sideways-only builds
+
+For a map that only scrolls left and right - a stage one screen tall, say - link `GSXLib_MT2_H.rel`, `GSXLib_MT4_H.rel` or `GSXLib_MT8_H.rel` instead (GSXLib.c built with `GSL_HORIZONTAL_ONLY`). The window stays at y 0: `GSL_positionWindow` and `GSL_scroll` ignore y. A column is the screen's 24 rows instead of the name table's 28, no row ever comes in, and the vertical scroll's code is left out. A map one screen (192 px) tall works as it is, with no rows of padding; a taller one shows its top 192 px. The API and the data are the same, and so is the screen, frame by frame.
+
+The [gsxlib_sideways](../examples/gsxlib_sideways/README.md) example runs both builds headless on the same pad and checks they show the same screen every frame; what it measures (cycles of each call):
+
+| full → sideways-only | MT2 | MT4 | MT8 |
+|---|---|---|---|
+| `GSL_scroll` bringing a column in | 4,595 → 3,770 | 4,043 → 3,158 | 4,347 → 2,834 |
+| `GSL_VBlank` writing a column | 2,970 → 2,291 | 2,966 → 2,291 | 2,966 → 2,291 |
+| `GSL_scroll`, `GSL_VBlank` without one | 360, 433 → 315, 406 | 360, 433 → 315, 406 | 360, 433 → 315, 406 |
+| `GSL_refreshVDP` | 206,687 → 177,267 | 174,107 → 149,195 | 160,915 → 137,987 |
+| code | 2,274 → 1,439 bytes | 2,426 → 1,588 bytes | 2,921 → 2,079 bytes |
+| RAM | 263 → 247 bytes | 319 → 303 bytes | 467 → 435 bytes |
+
 ### Fixes over GSLib 1.0
 
 All three sizes have them; the API and the data stay the same.
@@ -41,8 +56,10 @@ All three sizes have them; the API and the data stay the same.
 | max metatile definitions (incl. reserved #0) | 256 | 256 | 128 |
 | definitions table size | ≤ 2 KiB | ≤ 8 KiB | ≤ 16 KiB |
 | min map size (w×h) | 272×224 px | 288×224 px | 320×256 px |
+| min map size, sideways-only builds | 272×192 px | 288×192 px | 320×192 px |
 | `GSL_metatileUpdate` calls per frame | 8 | 4 | 2 |
 | engine RAM use | 263 bytes | 319 bytes | 467 bytes |
+| engine RAM use, sideways-only builds | 247 bytes | 303 bytes | 435 bytes |
 
 ### Raster strips (parallax)
 
@@ -59,7 +76,7 @@ cd src
 make            (or mingw32-make on Windows)
 ```
 
-This produces the three `.rel` variants, `GSXStrips.lib` and `crt0_strips.rel` with your local SDCC (4.2.0 or newer required). The copies next to this README are the ones the viewer links.
+This produces the six `.rel` modules (three sizes, full and sideways-only), `GSXStrips.lib` and `crt0_strips.rel` with your local SDCC (4.2.0 or newer required). The copies next to this README are the ones the viewer links.
 
 ### Credits and license
 

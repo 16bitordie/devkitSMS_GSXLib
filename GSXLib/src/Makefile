@@ -4,7 +4,7 @@ AS=sdasz80
 CFLAGS=-mz80
 SMSLIB_INCDIR=../../SMSlib/src
 
-OUTPUTS=GSXLib_MT2.rel GSXLib_MT4.rel GSXLib_MT8.rel GSXStrips.lib crt0_strips.rel
+OUTPUTS=GSXLib_MT2.rel GSXLib_MT4.rel GSXLib_MT8.rel GSXLib_MT2_H.rel GSXLib_MT4_H.rel GSXLib_MT8_H.rel GSXStrips.lib crt0_strips.rel
 
 ALL: $(OUTPUTS)
 
@@ -16,6 +16,17 @@ GSXLib_MT4.rel: GSXLib.c GSXLib.h
 
 GSXLib_MT8.rel: GSXLib.c GSXLib.h
 	$(CC) $(CFLAGS) -DGSL_METATILE_SIZE=8 -c -o $@ $<
+
+# The sideways-only builds: the window stays at y 0, and a column is the
+# screen's 24 rows (GSL_HORIZONTAL_ONLY in GSXLib.c).
+GSXLib_MT2_H.rel: GSXLib.c GSXLib.h
+	$(CC) $(CFLAGS) -DGSL_METATILE_SIZE=2 -DGSL_HORIZONTAL_ONLY -c -o $@ $<
+
+GSXLib_MT4_H.rel: GSXLib.c GSXLib.h
+	$(CC) $(CFLAGS) -DGSL_METATILE_SIZE=4 -DGSL_HORIZONTAL_ONLY -c -o $@ $<
+
+GSXLib_MT8_H.rel: GSXLib.c GSXLib.h
+	$(CC) $(CFLAGS) -DGSL_METATILE_SIZE=8 -DGSL_HORIZONTAL_ONLY -c -o $@ $<
 
 # The strips (raster parallax) runtime: a library, so that a game links it
 # only when it calls it. It uses SMSlib for the line interrupt.
