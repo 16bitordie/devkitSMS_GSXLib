@@ -307,7 +307,7 @@ unsigned char * GSL_getScrolltableAddress()
 
 
 
-void GSL_initializeMap(void *scrolltable, void *metatiles) __sdcccall(0)
+void GSL_initializeMap(const void *scrolltable, const void *metatiles) __sdcccall(0)
 {
 
 __asm
@@ -437,7 +437,16 @@ _DivCarry2:                 djnz _DivLoop
                             ;inc hl
                             ld (#GSL_NametableCurrentPosition), hl
 
-                            ; == Set VDP Fine Scroll Values
+                            ; == Set VDP Fine Scroll Values, with interrupts off: each register takes two writes to
+                            ; the control port, and an interrupt between them (its handler reads the status port,
+                            ; which starts the pair over) would leave the port out of step. The interrupt state of
+                            ; the caller comes back after: ld a,i copies IFF2 to P/V, read twice because an
+                            ; interrupt taken during the first read leaves P/V clear on NMOS Z80s.
+                            ld a, i
+                            jp pe, _PositionIntsKnown
+                            ld a, i
+_PositionIntsKnown:         di
+                            push af
                             ld a, (#GSL_X)
                 neg
                             out (#VDP_CONTROL_PORT), a
@@ -448,7 +457,9 @@ _DivCarry2:                 djnz _DivLoop
                             out (#VDP_CONTROL_PORT), a
                             ld a, #137 ; $89
                             out (#VDP_CONTROL_PORT), a
-
+                            pop af
+                            ret po                              ; interrupts were off: they stay off
+                            ei
                             ret
 
 
@@ -705,7 +716,7 @@ _WriteSecondRow:            di
                             and #248 ; %11111000
                             rrca
                             rrca
-              jp z, _PrepForNextLine
+              jp z, _Row2Written                ; x mod 256 is 248-255: nothing to write, interrupts back on all the same
               ld d, a
                             ld c, #VDP_DATA_PORT
 
@@ -713,7 +724,7 @@ _WriteSecondRow:            di
 _WriteRow2Loop:             outi
                             dec d
                             jp nz, _WriteRow2Loop
-              ei
+_Row2Written:               ei
 
 _PrepForNextLine:
                             ; **** Prep for Next Write.
@@ -2112,6 +2123,9 @@ _VBlankCleanup:             ; == Reset RAM Variables for next Active Display.
                             ld (#GSL_MetatileUpdatesCount), a
                             ld (#GSL_XUpdateRequest), a
                             ld (#GSL_YUpdateRequest), a
+                            ; the column and row are written: a VBlank with no scroll before it writes nothing
+                            ld (#GSL_XUpdateStatus), a
+                            ld (#GSL_YUpdateStatus), a
 
                             ; == Update Screen X,Y Scroll
                             ld a, (#GSL_X)

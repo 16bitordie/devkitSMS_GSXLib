@@ -5,7 +5,7 @@ GSXLib
 
 | Module | Metatile | Pixels | Notes |
 |---|---|---|---|
-| `GSXLib_MT2.rel` | 2×2 tiles | 16×16 | generates code *identical* to GSLib 1.0 (verified instruction by instruction); data is byte-compatible |
+| `GSXLib_MT2.rel` | 2×2 tiles | 16×16 | the code of GSLib 1.0 (verified instruction by instruction) but for the fixes below; data is byte-compatible |
 | `GSXLib_MT4.rel` | 4×4 tiles | 32×32 | bigger maps in the same ROM/RAM budget |
 | `GSXLib_MT8.rel` | 8×8 tiles | 64×64 | maximum map compression |
 
@@ -23,6 +23,16 @@ The API is **exactly the same `GSL_*` API as GSLib** (see [GSXLib.h](src/GSXLib.
 * provide the scrolltable and metatile definitions in the matching format — see **[FORMATS.md](FORMATS.md)** for the complete specification (header layout, packed IDs, per-size constraints), **[PROPERTIES.md](PROPERTIES.md)** for the recommended per-subcell properties export (16×16 gameplay granularity at any metatile size), and **[PARALLAX.md](PARALLAX.md)** for raster parallax strips over a GSXLib background
 
 Switching size later means relinking against another module and regenerating the data: no game code changes.
+
+### Fixes over GSLib 1.0
+
+All three sizes have them; the API and the data stay the same.
+
+* `GSL_VBlank` writes a row or column once. GSLib's rewrote the last one at every call until the next `GSL_scroll` (the status that asks for it was only cleared there), so a game that called `GSL_VBlank` on a frame without `GSL_scroll` paid for a whole column (28 rows) or row again.
+* `GSL_positionWindow` sets the scroll registers with interrupts off, and leaves them on or off as it found them. In GSLib an interrupt between the two writes of a register (its handler reads the status port, which starts the pair over) left the control port out of step: the scroll wasn't set, and the writes after it (the `GSL_refreshVDP` that follows) went to the wrong place.
+* `GSL_refreshVDP` always returns with interrupts enabled. GSLib's left them disabled when the window's x mod 256 was 248-255 (the second write of each row is empty there and the jump past it skipped the `ei`), and a `SMS_waitForVBlank` after it, with nothing turning them back on in between, waited forever.
+* `GSL_VBlank` saves the shadow registers and puts them back, for GSXStrips (PARALLAX.md §7).
+* `GSL_initializeMap` takes `const` pointers: map data in ROM goes in with no cast.
 
 ### Per-size quick reference
 

@@ -19,18 +19,22 @@
 /* initialize the scroll engine for the rendering of a new map:
    pass the address of your scrolltable (which can be either in ROM
    or in RAM, if you plan to modify it) and the address of your
-   metatile definition table */
-void GSL_initializeMap (void *scrolltable, void *metatiles) __sdcccall(0);
+   metatile definition table (the engine only reads them: const arrays
+   in ROM go in as they are) */
+void GSL_initializeMap (const void *scrolltable, const void *metatiles) __sdcccall(0);
 
 /* position the window (the visible screen) at (x,y) pixel
    coordinates inside the map. To be called after GSL_initializeMap
-   and before GSL_refreshVDP */
+   and before GSL_refreshVDP. It sets the scroll registers with
+   interrupts off, and leaves them on or off as it found them: no
+   di/ei needed around it */
 void GSL_positionWindow (unsigned int x, unsigned int y) __sdcccall(0);
 
 /* redraw the whole screen contents (the VDP nametable).
    Needs to be called once after GSL_positionWindow, or whenever you
    reposition the window manually. It is safe to call this during
-   active display */
+   active display: it turns interrupts off for each row's writes and
+   back on after, so it always returns with interrupts enabled */
 void GSL_refreshVDP (void);
 
 /* request a scroll of (x,y) pixels - both values should be in the
@@ -43,7 +47,9 @@ void GSL_scroll (signed char x, signed char y) __sdcccall(0);
    hardware scroll registers) to the VDP. *Not* active display safe:
    call this as soon as the vertical blanking period begins. It works
    with the shadow registers, and puts them back as they were (GSXStrips
-   dispatches its interrupts through them) */
+   dispatches its interrupts through them). A row or column scrolled
+   in is written once: on a frame with no GSL_scroll before it, only
+   the scroll registers are written */
 void GSL_VBlank (void);
 
 /* retrieve the address (inside the scrolltable) of the metatile
