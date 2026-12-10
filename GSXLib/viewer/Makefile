@@ -17,6 +17,8 @@ GSXLIB_DIR=..
 # and its crt0: devkitSMS's crt0_sms with the IRQ vector on the strips' dispatch
 # through the shadow registers (GSL_stripsInit refuses to run without it).
 GSXSTRIPS_LIB=$(GSXLIB_DIR)/GSXStrips.lib
+# The animation runtime (data version 4's animation table), from GSXLib/src's Makefile
+GSXANIM_LIB=$(GSXLIB_DIR)/GSXAnim.lib
 CRT0=$(GSXLIB_DIR)/crt0_strips.rel
 
 CFLAGS=-mz80 -I$(SMSLIB_INCDIR) -I$(GSXLIB_INCDIR) --peep-file $(PEEP_RULES)
@@ -38,16 +40,16 @@ bank3.rel: bank3.c
 	$(CC) -c -mz80 --constseg BANK3 bank3.c
 
 gsxlib_viewer_mt2.ihx: main_mt2.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt2.rel $(GSXLIB_DIR)/GSXLib_MT2.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt2.rel $(GSXLIB_DIR)/GSXLib_MT2.rel $(GSXSTRIPS_LIB) $(GSXANIM_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_mt4.ihx: main_mt4.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt4.rel $(GSXLIB_DIR)/GSXLib_MT4.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt4.rel $(GSXLIB_DIR)/GSXLib_MT4.rel $(GSXSTRIPS_LIB) $(GSXANIM_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_mt8.ihx: main_mt8.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt8.rel $(GSXLIB_DIR)/GSXLib_MT8.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_mt8.rel $(GSXLIB_DIR)/GSXLib_MT8.rel $(GSXSTRIPS_LIB) $(GSXANIM_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 gsxlib_viewer_raw.ihx: main_raw.rel bank2.rel bank3.rel
-	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_raw.rel $(GSXSTRIPS_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
+	$(CC) -o $@ $(LDFLAGS) $(CRT0) main_raw.rel $(GSXSTRIPS_LIB) $(GSXANIM_LIB) $(SMSLIB_LIB) bank2.rel bank3.rel
 
 %.sms: %.ihx
 	$(IHX2SMS) $< $@

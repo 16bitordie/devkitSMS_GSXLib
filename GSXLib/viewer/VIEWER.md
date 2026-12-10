@@ -20,9 +20,10 @@ matching the current project:
 The viewer scrolls the map with the D-Pad (button 1 = 8px/frame turbo), hides
 the leftmost column, and shows a diagnostic screen if the ROM is unpatched,
 the data version is unknown, the metatile size doesn't match the template,
-the map exceeds the RAM budget, or `GSL_stripsInit` refuses the strip table
+the map exceeds the viewer's limit, `GSL_stripsInit` refuses the strip table
 (the screen says why: `STRIPS: BAD COUNT`, `BAD LINES`, `BAD MODE OR FLAG`,
-`BAD WAVE`, `TOO MANY`).
+`BAD WAVE`, `TOO MANY`), or `GSL_animInit` refuses the animation table
+(`ANIMATIONS: BAD VERSION`, `BAD COUNT`, `TOO MANY TILES`, `BAD ANIMATION`).
 
 With a **strip table** (data version 3; the table either version,
 [PARALLAX.md](../PARALLAX.md) §5) the viewer scrolls the screen's strips each
@@ -31,6 +32,23 @@ any line, gradients, waves (tapered ones too), a value every line or every 2
 - and, when they run, keeps the window at the top of the map (strips are rows
 of the screen) and 8 px short of its right edge (PARALLAX.md §3). The templates link
 `crt0_strips.rel`, the strips' interrupt dispatch.
+
+With an **animation table** (data version 4, [ANIMATION.md](../ANIMATION.md)
+§3) the viewer plays the background's tile and palette animations with
+GSXAnim, the tileset loaded at VRAM tile 0: every first frame written before
+the display comes on, then each VBlank the colours that change and as many
+tiles as the rest of the VBlank has room for - the viewer reads the V counter
+once its own writes (the map's column and row, the strips) are done, and
+passes what is left as `GSL_animVBlank`'s budget (ANIMATION.md §5), so its
+writes never run into the display, even scrolling in turbo both ways at
+once. Button 2 launches the animations one by one, in their order in the
+table (the ones the game starts wait for it).
+
+At run time bank 3 stays mapped in **slot 1** (`0x4000`), where bank 1 was:
+the viewer's code all fits in bank 0 (it checks, and stops on `CODE PAST
+BANK 0` if a rebuild ever spills over), so the scrolltable, the strip table
+and the animation table are read where they are, with bank 2 in slot 2. The
+patch contract below is in ROM file offsets and doesn't depend on it.
 
 ---
 
@@ -47,7 +65,8 @@ what the editor already exports.
 | `0xC020` | 16 | **sprite palette** (pad with 0 if fewer colors) | sprite palette |
 | `0xC030` | `tiles_size` | **tiles** (raw 4bpp planar, ≤ 14336 bytes = 448 tiles) | tiles |
 | `0xC030 + tiles_size` | ≤ 4109 | **scrolltable** (13-byte header + map body) | strip table (optional) |
-| after the scrolltable | ≤ 108 | **strip table** (optional, either version, PARALLAX.md §5) | — |
+| after the scrolltable | ≤ 108 | **strip table** (optional, either version, PARALLAX.md §5) | animation table (optional, after the strip table if any) |
+| after the strip table, or the scrolltable | — | **animation table** (optional, ANIMATION.md §3) | — |
 
 The sprite palette fills CRAM colors 16-31, which background tiles select with
 nametable bit 11 (the palette-select bit) — the second palette of a
@@ -59,10 +78,10 @@ Descriptor layout (16 bytes at `0xC000`):
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic: ASCII `GSXV` |
-| 4 | 1 | data version: `3` (v3 viewers also read `2`, which has no flags; v1 ROMs — 16-byte palette slot, tiles at `0xC020` — are rejected) |
+| 4 | 1 | data version: `4` with an animation table, else `3` (v4 viewers read `2` to `4`: `2` has no flags; v1 ROMs — 16-byte palette slot, tiles at `0xC020` — are rejected) |
 | 5 | 1 | background type: `1` = raw tilemap, `2` / `4` / `8` = metatile size in tiles (must match the template) |
 | 6 | 2 | `tiles_size` in bytes, little-endian |
-| 8 | 1 | flags: bit 0 = a strip table follows the map data (the scrolltable; for the raw template, the tiles); bit 1 = keep the window at the top of the map (no vertical scroll — for a map padded below to the minimum height, say). The other bits 0 |
+| 8 | 1 | flags: bit 0 = a strip table follows the map data (the scrolltable; for the raw template, the tiles); bit 1 = keep the window at the top of the map (no vertical scroll — for a map padded below to the minimum height, say); bit 2 = an animation table follows (the strip table if there is one, else the map data; data version 4). The other bits 0 |
 | 9 | 7 | reserved, write 0 |
 
 **Raw tilemap format** (for `gsxlib_viewer_raw.sms`, patched at `0x8000`):
@@ -86,7 +105,7 @@ Recommended hygiene: zero-fill both 16 KiB banks before writing the blobs
 * tiles: size > 0, multiple of 32, ≤ 14336
 * palettes: each ≤ 16 bytes (pad to 16; a missing sprite palette is all zeros)
 * scrolltable: header consistent (`size == width*height == len-13`),
-  total ≤ **4109 bytes** (≤ 4096 map cells — the viewer's RAM copy budget),
+  total ≤ **4109 bytes** (≤ 4096 map cells — the viewer's limit),
   minimum map size 17×14 (MT2) / 9×7 (MT4) / 5×4 (MT8) metatiles,
   OptionByte size code matching the chosen template
 * metatile definitions: `size word == file length`, multiple of 8/32/128, ≤ 16384
@@ -105,7 +124,16 @@ Recommended hygiene: zero-fill both 16 KiB banks before writing the blobs
   values or more 69 + its values + twice the px each reaches (PARALLAX.md §5;
   `taper_room()` in `patch_rom.py`). `strip_table()` in `patch_rom.py` is the
   reference
-* combined: `48 + tiles_size + scrolltable_size + strip_table_size ≤ 16384`
+* animation table (when there is one): what `GSL_animInit` accepts, in its
+  order (ANIMATION.md §3) — first byte `0xA1`; at most 16 tile and 8
+  palette animations; each with no flag but `ONCE`, `BY_GAME` and `SHOWN`,
+  1 to 255 steps and every step 1 to 255 ticks; a tile animation 1 to 64
+  tiles, all of them together 64 at the most; a palette one 1 to 16
+  entries, in 1 to as many runs, their lengths adding up to its entries —
+  and every offset inside the table. `anim_table()` in `patch_rom.py` is
+  the reference
+* combined: `48 + tiles_size + scrolltable_size + strip_table_size +
+  animation_table_size ≤ 16384`
 
 A map shorter than the minimum height but at least one screen tall — a stage
 that only scrolls sideways — can be shown all the same: repeat its last row of
@@ -117,7 +145,8 @@ For the **raw** template, replace the scrolltable/definitions checks with:
 
 * tilemap: `4 + width*height*2 == file length`, ≤ 16384 bytes,
   width ≥ 32 and height ≥ 24 (at least one screen)
-* combined: `48 + tiles_size + strip_table_size ≤ 16384` (the tilemap has its own bank)
+* combined: `48 + tiles_size + strip_table_size + animation_table_size ≤ 16384`
+  (the tilemap has its own bank)
 
 `patch_rom.py` in this folder is the **reference implementation** of the
 patcher including all these checks — keep the C# port in sync with it.
@@ -131,7 +160,8 @@ static class ViewerRom
 
     public static void Patch(string templatePath, string outputPath, int metatileSize,
                              byte[] tiles, byte[] palette, byte[] spritePalette,
-                             byte[] scrolltable, byte[] defs, byte[]? strips, bool lockY)
+                             byte[] scrolltable, byte[] defs, byte[]? strips, bool lockY,
+                             byte[]? animations)
     {
         var rom = File.ReadAllBytes(templatePath);
         // ... run the validations of section 2 here ...
@@ -143,17 +173,20 @@ static class ViewerRom
 
         rom[Bank3 + 0] = (byte)'G'; rom[Bank3 + 1] = (byte)'S';
         rom[Bank3 + 2] = (byte)'X'; rom[Bank3 + 3] = (byte)'V';
-        rom[Bank3 + 4] = 3;
+        rom[Bank3 + 4] = (byte)(animations != null ? 4 : 3);
         rom[Bank3 + 5] = (byte)metatileSize;
         rom[Bank3 + 6] = (byte)(tiles.Length & 0xFF);
         rom[Bank3 + 7] = (byte)(tiles.Length >> 8);
-        rom[Bank3 + 8] = (byte)((strips != null ? 1 : 0) | (lockY ? 2 : 0));
+        rom[Bank3 + 8] = (byte)((strips != null ? 1 : 0) | (lockY ? 2 : 0) |
+                                (animations != null ? 4 : 0));
 
         palette.CopyTo(rom, Bank3 + 0x10);          // pre-padded to 16 bytes
         spritePalette.CopyTo(rom, Bank3 + 0x20);    // pre-padded to 16 bytes
         tiles.CopyTo(rom, Bank3 + 0x30);
         scrolltable.CopyTo(rom, Bank3 + 0x30 + tiles.Length);
-        strips?.CopyTo(rom, Bank3 + 0x30 + tiles.Length + scrolltable.Length);
+        int after = Bank3 + 0x30 + tiles.Length + scrolltable.Length;
+        strips?.CopyTo(rom, after);
+        animations?.CopyTo(rom, after + (strips?.Length ?? 0));
 
         File.WriteAllBytes(outputPath, rom);
     }
@@ -201,8 +234,10 @@ make            (or mingw32-make on Windows; SDCC + ihx2sms required)
 ```
 
 They link GSXLib's distributed modules (`GSXLib_MT*.rel`, `GSXStrips.lib`,
-`crt0_strips.rel` in `GSXLib/`): rebuild those in `GSXLib/src` and copy them
-up first when GSXLib changes.
+`GSXAnim.lib`, `crt0_strips.rel` in `GSXLib/`): rebuild those in `GSXLib/src`
+and copy them up first when GSXLib changes. The code must stay in bank 0
+(the `_GSFINAL` area below `0x4000` in the `.map`; a template that spills
+over stops on `CODE PAST BANK 0`).
 
 ## 5. Testing the pipeline
 
@@ -217,7 +252,8 @@ python patch_rom.py gsxlib_viewer_mt4.sms preview_test_mt4.sms --mt 4 \
 
 (`--sprite-palette sprite_palette.bin` is optional in both pipelines: omit it
 and nametable entries with bit 11 set render black, like unpatched CRAM.
-`--strips strips.bin` adds a strip table, and `--lock-y` sets flag bit 1.)
+`--strips strips.bin` adds a strip table, `--lock-y` sets flag bit 1, and
+`--anims animations.bin` adds an animation table, data version 4.)
 
 `preview_test_mt4.sms` must show the same background as
 `examples/gsxlib_scroll/gsxlib_scroll_mt4.sms`. Running an **unpatched**
@@ -230,3 +266,9 @@ map must look identical):
 python patch_rom.py gsxlib_viewer_raw.sms preview_test_raw.sms --mt raw \
     --tiles tiles.bin --palette palette.bin --tilemap map.bin
 ```
+
+Headless, the templates are checked against models on ONIKIRI's `smsprof`:
+`examples/gsxlib_strips_test/check/viewer.py` (the strips) and
+`examples/gsxlib_anim_test/check/viewer.py` (the animations: VRAM and CRAM
+after every `GSL_animVBlank`, the first frames, the launches, and the
+VBlank's writes over before the display, scrolling in turbo both ways).

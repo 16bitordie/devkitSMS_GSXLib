@@ -3,3 +3,4 @@
 *.sym
 *.lst
 GSXStrips.lib
+GSXAnim.lib

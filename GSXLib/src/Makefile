@@ -4,7 +4,7 @@ AS=sdasz80
 CFLAGS=-mz80
 SMSLIB_INCDIR=../../SMSlib/src
 
-OUTPUTS=GSXLib_MT2.rel GSXLib_MT4.rel GSXLib_MT8.rel GSXLib_MT2_H.rel GSXLib_MT4_H.rel GSXLib_MT8_H.rel GSXStrips.lib crt0_strips.rel
+OUTPUTS=GSXLib_MT2.rel GSXLib_MT4.rel GSXLib_MT8.rel GSXLib_MT2_H.rel GSXLib_MT4_H.rel GSXLib_MT8_H.rel GSXStrips.lib GSXAnim.lib crt0_strips.rel
 
 ALL: $(OUTPUTS)
 
@@ -36,6 +36,14 @@ GSXStrips.rel: GSXStrips.c GSXStrips.h
 GSXStrips.lib: GSXStrips.rel
 	$(AR) r $@ $^
 
+# The animation runtime (ANIMATION.md section 4): a library too. It needs
+# nothing else of GSXLib, nor SMSlib.
+GSXAnim.rel: GSXAnim.c GSXAnim.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+GSXAnim.lib: GSXAnim.rel
+	$(AR) r $@ $^
+
 # The strips' crt0, which a game that runs strips links in place of
 # crt0_sms.rel: devkitSMS's crt0_sms with the IRQ vector on the strips'
 # dispatch through the shadow registers (PARALLAX.md section 7).
@@ -43,4 +51,4 @@ crt0_strips.rel: crt0_strips.s
 	$(AS) -g -o $<
 
 clean:
-	rm -f $(OUTPUTS) GSXStrips.rel *.lst *.sym *.asm
+	rm -f $(OUTPUTS) GSXStrips.rel GSXAnim.rel *.lst *.sym *.asm

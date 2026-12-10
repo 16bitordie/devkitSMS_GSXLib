@@ -16,24 +16,42 @@
  * section 5) the screen's strips scroll each their own way (GSXStrips): the
  * window then stays at the top of the map, and 8 px short of its right
  * edge. Linked with crt0_strips (the strips' interrupt dispatch).
+ * With an animation table (data version 4, ANIMATION.md section 3) its tiles
+ * and colours animate (GSXAnim): the colours a VBlank changes, and as many
+ * tiles as the rest of the VBlank has room for (anim_budget, from the V
+ * counter); button 2 launches the animations one by one (the ones the game
+ * starts wait for it).
+ *
+ * Bank 3 (the descriptor, the palettes, the tiles, the strip and animation
+ * tables) is mapped in slot 1 from the start, where bank 1 was - the code is
+ * all in bank 0 - and the tilemap in slot 2.
  */
 
 #include "SMSlib.h"
 #include "GSXStrips.h"
+#include "GSXAnim.h"
 
-/* bank 3 contents, as seen through slot 2 when bank 3 is mapped */
-#define BANK3_DESCRIPTOR    ((const unsigned char *)0x8000)
-#define BANK3_BG_PALETTE    ((const void *)0x8010)
-#define BANK3_SPR_PALETTE   ((const void *)0x8020)
-#define BANK3_TILES         ((const unsigned char *)0x8030)
+/* bank 3, in slot 1 */
+#define BANK3_DESCRIPTOR    ((const unsigned char *)0x4000)
+#define BANK3_BG_PALETTE    ((const void *)0x4010)
+#define BANK3_SPR_PALETTE   ((const void *)0x4020)
+#define BANK3_TILES         ((const unsigned char *)0x4030)
 
-/* bank 2 contents, as seen through slot 2 when bank 2 is mapped */
+/* bank 2, in slot 2 */
 #define MAP_HEADER          ((const unsigned char *)0x8000)
 #define MAP_ENTRIES         ((const unsigned int *)0x8004)
 
-/* descriptor byte 8 (data version 3) */
+/* descriptor byte 8 (data version 3 on) */
 #define FLAG_STRIPS         0x01    /* a strip table follows the tiles */
 #define FLAG_LOCK_Y         0x02    /* the window stays at the top of the map */
+#define FLAG_ANIMATIONS     0x04    /* an animation table follows (data version 4) */
+
+/* the animations' budget (GSL_animVBlank's): what is left of the VBlank when
+   the tiles are written, in units of ANIM_UNIT cycles at the most - a tile, or
+   an animation (ANIMATION.md section 5) */
+#define ANIM_UNIT           720
+#define ANIM_FIXED          400     /* GSL_animVBlank's own, and anim_budget's after the V counter */
+#define VBLANK_LINES        70      /* NTSC: lines 192 to 261 */
 
 #define SCREEN_WIDTH    256
 #define SCREEN_HEIGHT   192
@@ -43,11 +61,20 @@ unsigned int mapW, mapH;            /* map size, in tiles */
 unsigned int x, y;                  /* window position, in map pixels */
 unsigned char y224;                 /* y modulo 224 (the nametable height) */
 unsigned char strips_answer;        /* GSL_stripsInit's (and for headless checks) */
+unsigned char anim_answer;          /* GSL_animInit's */
+unsigned char anim_count;           /* the animations: 0, none */
+unsigned char anim_next;            /* the one button 2 launches next */
+unsigned char anim_budgets[VBLANK_LINES];   /* the budget with so many lines of the VBlank left */
 
 /* what GSL_stripsInit's answers mean */
 static const unsigned char *const strips_errors[] = {
   "", "STRIPS: BAD COUNT", "STRIPS: BAD LINES", "STRIPS: BAD MODE OR FLAG",
   "STRIPS: BAD WAVE", "STRIPS: TOO MANY", "STRIPS: NO CRT0_STRIPS"};
+
+/* what GSL_animInit's answers mean */
+static const unsigned char *const anim_errors[] = {
+  "", "ANIMATIONS: BAD VERSION", "ANIMATIONS: BAD COUNT", "ANIMATIONS: TOO MANY TILES",
+  "ANIMATIONS: BAD ANIMATION"};
 
 /* the column coming in: read from the map during the active display, written
    in the VBlank in one go - written a tile at a time it ran past the VBlank,
@@ -63,12 +90,44 @@ void fatal (const unsigned char *msg)
   for (;;) ;
 }
 
+/* where the code ends: the start of its last area, from the linker */
+unsigned int codeEnd (void) __naked
+{
+  __asm
+    ld de, #s__GSFINAL
+    ret
+  __endasm;
+}
+
 /* the strips run: there is a strip below the playfield's, or the
    playfield's has a value a line (a gradient or a wave, version 2) */
 unsigned char stripsRun (const unsigned char *t)
 {
   if (t[0] != GSL_STRIPS_V2) return t[0] > 1;
   return t[1] > 1 || (t[3] & (GSL_STRIP_GRADIENT | GSL_STRIP_WAVE));
+}
+
+void anim_setUpBudgets (void)
+{
+  unsigned char n;
+  unsigned int c;
+  for (n = 0; n < VBLANK_LINES; n++) {
+    c = n * 228;
+    anim_budgets[n] = (c > ANIM_FIXED) ? (c - ANIM_FIXED) / ANIM_UNIT : 0;
+  }
+}
+
+/* the budget for the rest of the VBlank, from the V counter. NTSC reads lines
+   192 to 218 as 0xC0 to 0xDA and lines 219 to 261 as 0xD5 to 0xFF: a value
+   read both ways is taken as the later line, and the line it is on as gone
+   (a PAL console's VBlank is longer: it gets less than it has). Before line
+   192 the display is on: nothing */
+unsigned char anim_budget (void)
+{
+  unsigned char v = SMS_getVCount();
+  if (v < 0xC0)
+    return 0;
+  return anim_budgets[(v < 0xD5) ? 261 - v : 255 - v];
 }
 
 /* read map column c, for nametable column c mod 32 (rows of the current
@@ -128,7 +187,7 @@ void writeRow (unsigned int r)
 
 void main (void)
 {
-  unsigned int ks, pos, room, tiles_size, oldcx, oldcy, r, i, margin;
+  unsigned int ks, kp, pos, room, tiles_size, oldcx, oldcy, r, i, margin;
   unsigned char flags, lockY, run = 0;
   signed char dx, dy, speed;
   const unsigned char *src;
@@ -136,13 +195,17 @@ void main (void)
   SMS_displayOff();
   SMS_VRAMmemsetW(0, 0x0000, 16384);            /* clear VRAM */
 
-  /* map the init-only data bank and validate the descriptor */
-  SMS_mapROMBank(3);
+  /* the data banks, mapped for good: bank 3 in slot 1, where bank 1 was (the
+     code must all be in bank 0), the tilemap in slot 2 */
+  if (codeEnd() >= 0x4000)
+    fatal("CODE PAST BANK 0");
+  ROM_bank_to_be_mapped_on_slot1 = 3;
+  SMS_mapROMBank(2);
 
   if (BANK3_DESCRIPTOR[0] != 'G' || BANK3_DESCRIPTOR[1] != 'S' ||
       BANK3_DESCRIPTOR[2] != 'X' || BANK3_DESCRIPTOR[3] != 'V')
     fatal("NO DATA - PATCH THIS ROM");
-  if (BANK3_DESCRIPTOR[4] != 2 && BANK3_DESCRIPTOR[4] != 3)
+  if (BANK3_DESCRIPTOR[4] < 2 || BANK3_DESCRIPTOR[4] > 4)
     fatal("UNSUPPORTED DATA VERSION");
   if (BANK3_DESCRIPTOR[5] != 1)
     fatal("NOT A RAW TILEMAP");
@@ -154,20 +217,25 @@ void main (void)
   SMS_loadSpritePalette(BANK3_SPR_PALETTE);
   SMS_loadTiles(BANK3_TILES, 0, tiles_size);
 
-  /* the strip table after the tiles, set up now, while bank 3 is mapped
-     (GSL_stripsInit reads it then only), with the window at x 0: scrolled
-     from the line interrupt from the first VBlank on. The playfield alone
-     runs nothing */
+  /* the strip table after the tiles, with the window at x 0: scrolled from
+     the line interrupt from the first VBlank on. The playfield alone runs
+     nothing */
+  src = BANK3_TILES + tiles_size;
   if (flags & FLAG_STRIPS) {
-    src = BANK3_TILES + tiles_size;
     strips_answer = GSL_stripsInit(src, 0);
     if (strips_answer != GSL_STRIPS_OK)
       fatal(strips_errors[strips_answer]);
     run = stripsRun(src);
+    src += GSL_stripsTableSize(src);
   }
 
-  /* from now on the tilemap stays mapped in slot 2 */
-  SMS_mapROMBank(2);
+  /* and the animation table after them: the tiles loaded at tile 0 */
+  if (flags & FLAG_ANIMATIONS) {
+    anim_answer = GSL_animInit(src, 0);
+    if (anim_answer != GSL_ANIM_OK)
+      fatal(anim_errors[anim_answer]);
+    anim_count = src[1] + src[2];
+  }
 
   mapW = MAP_HEADER[0] | (MAP_HEADER[1] << 8);
   mapH = MAP_HEADER[2] | (MAP_HEADER[3] << 8);
@@ -186,6 +254,12 @@ void main (void)
   margin = run ? STRIPS_MARGIN : 0;
   lockY = run || (flags & FLAG_LOCK_Y);
 
+  /* every animation's first frame, now, with the display off */
+  if (anim_count) {
+    while (GSL_animVBlank(255)) ;
+    anim_setUpBudgets();
+  }
+
   /* hide the leftmost column, where the incoming tiles appear */
   SMS_VDPturnOnFeature(VDPFEATURE_HIDEFIRSTCOL);
   SMS_displayOn();
@@ -194,7 +268,13 @@ void main (void)
     /* active display: read input and decide how much to scroll,
        keeping the window inside the map boundaries */
     ks = SMS_getKeysStatus();
+    kp = SMS_getKeysPressed();
     speed = (ks & PORT_A_KEY_1) ? 8 : 1;
+    if ((kp & PORT_A_KEY_2) && anim_count) {
+      GSL_animLaunch(anim_next);
+      if (++anim_next == anim_count)
+        anim_next = 0;
+    }
     dx = dy = 0;
 
     if (ks & PORT_A_KEY_LEFT) {
@@ -239,8 +319,14 @@ void main (void)
 
     if ((y >> 3) > oldcy) writeRow((y >> 3) + 27);
     else if ((y >> 3) < oldcy) writeRow(y >> 3);
+
+    if (anim_count) {
+      GSL_animVBlank(0);            /* the colours: they take no budget */
+      GSL_animVBlank(anim_budget());    /* the tiles the rest of the VBlank has room for */
+      GSL_animUpdate();             /* a tick on: shown from the next VBlank */
+    }
   }
 }
 
 SMS_EMBED_SEGA_ROM_HEADER(9999,0);
-SMS_EMBED_SDSC_HEADER_AUTO_DATE(3,0,"GSXLib","GSXLib background viewer RAW","patchable raw-tilemap preview ROM for editor integration");
+SMS_EMBED_SDSC_HEADER_AUTO_DATE(4,0,"GSXLib","GSXLib background viewer RAW","patchable raw-tilemap preview ROM for editor integration");

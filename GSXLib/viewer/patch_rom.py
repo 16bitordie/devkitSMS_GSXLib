@@ -10,13 +10,13 @@ usage (metatile background, mt = 2/4/8):
                --tiles tiles.bin --palette palette.bin
                --scrolltable scrolltable.bin --metatiles metatiles.bin
                [--sprite-palette sprite_palette.bin]
-               [--strips strips.bin] [--lock-y]
+               [--strips strips.bin] [--lock-y] [--anims animations.bin]
 
 usage (raw tilemap background):
   patch_rom.py <template_raw.sms> <output.sms> --mt raw
                --tiles tiles.bin --palette palette.bin --tilemap map.bin
                [--sprite-palette sprite_palette.bin]
-               [--strips strips.bin] [--lock-y]
+               [--strips strips.bin] [--lock-y] [--anims animations.bin]
 
 --sprite-palette fills CRAM 16-31, used by nametable entries with the
 palette-select bit (bit 11) set; omitted, those entries render black.
@@ -26,16 +26,21 @@ the top of the map. It is checked as GSL_stripsInit checks it (strip_table
 below), limits and all.
 --lock-y keeps the window at the top without strips (a map padded below to
 the viewer's minimum height, say).
+--anims is an animation table (ANIMATION.md section 3): the viewer plays its
+tile and palette animations, the tiles loaded at tile 0 (data version 4). It
+is checked as GSL_animInit checks it (anim_table below).
 """
 
 import argparse, sys
 
 BANK2_OFFSET     = 0x8000          # metatile definitions
-BANK3_OFFSET     = 0xC000          # descriptor + palettes + tiles + scrolltable [+ strips]
+BANK3_OFFSET     = 0xC000          # descriptor + palettes + tiles + scrolltable [+ strips] [+ animations]
 BANK_SIZE        = 16384
 DATA_VERSION     = 3               # v3: v2 + descriptor flags (byte 8) and the strip table
+DATA_VERSION_ANIMATIONS = 4        # v4: v3 + the animation table
 FLAG_STRIPS      = 0x01            # a strip table follows the scrolltable (raw: the tiles)
 FLAG_LOCK_Y      = 0x02            # the window stays at the top of the map
+FLAG_ANIMATIONS  = 0x04            # an animation table follows (the strip table, or the map data)
 TILES_MAX        = 14336           # 448 tiles (VRAM up to the nametable)
 SCROLLTABLE_MAX  = 4109            # 13-byte header + 4096 cells (viewer RAM copy)
 MIN_MAP = {2: (17, 14), 4: (9, 7), 8: (5, 4)}     # min metatiles (w, h) per size
@@ -54,6 +59,14 @@ WAVE_PX          = 256             # ...of which a plain one's px take these
 TAPER_VALUES_MAX = 127
 SCREEN_LINES     = 192
 SCREEN_ROWS      = 24
+
+# animation tables (GSXAnim.h)
+ANIM_VERSION     = 0xA1
+ANIM_TILE_MAX    = 16              # tile animations a table holds
+ANIM_PALETTE_MAX = 8               # palette animations
+ANIM_TILES_MAX   = 64              # tiles all its tile animations drive
+ANIM_ENTRIES_MAX = 16              # palette entries one palette animation drives
+ANIM_FLAGS       = 0x07            # ONCE, BY_GAME, SHOWN
 
 def fail(msg): sys.exit(f"error: {msg}")
 
@@ -131,6 +144,53 @@ def strip_table(t):
     if room > WAVE_ROOM: return f"strip table: its waves take {room} bytes of RAM, {WAVE_ROOM} at the most", None
     return None, n
 
+def anim_table(t):
+    """An animation table checked as GSL_animInit checks it, in its order ->
+    (what is wrong, or None; its animations). What GSL_animInit can't see is
+    wrong too: anything past the table's end - an animation, a step, a frame,
+    a list of runs - runs outside an animation's tiles, entries past CRAM."""
+    if len(t) < 4 or t[0] != ANIM_VERSION: return "animation table: not version 1 (0xA1)", 0
+    tiles, palettes = t[1], t[2]
+    if tiles > ANIM_TILE_MAX or palettes > ANIM_PALETTE_MAX:
+        return f"animation table: {tiles} tile and {palettes} palette animations " \
+               f"(at most {ANIM_TILE_MAX} and {ANIM_PALETTE_MAX})", 0
+    if len(t) < 4 + 2 * (tiles + palettes): return "animation table: cut short", 0
+    count = 0
+    for i in range(tiles + palettes):
+        e = word(t, 4 + 2 * i)
+        if e + 5 > len(t): return f"animation table: animation {i} past its end", 0
+        flags, n, steps = t[e], t[e + 2], t[e + 3]
+        if flags & ~ANIM_FLAGS or not n or not steps:
+            return f"animation table: animation {i}: unknown flags, or no tiles, entries or steps", 0
+        if i < tiles:
+            if n > ANIM_TILES_MAX: return f"animation table: animation {i}: {n} tiles", 0
+            count += n
+            first, size = e + 6 + 2 * n, 5
+        else:
+            runs = t[e + 4]
+            if n > ANIM_ENTRIES_MAX or not runs or runs > n or e + 5 + 2 * runs > len(t) or \
+                    sum(t[e + 6 + 2 * k] for k in range(runs)) != n:
+                return f"animation table: animation {i}: entries and runs that don't add up", 0
+            if any(t[e + 5 + 2 * k] + t[e + 6 + 2 * k] > 32 for k in range(runs)):
+                return f"animation table: animation {i}: entries past the palettes", 0
+            first, size = e + 5 + 2 * runs, 3
+        if first + size * steps > len(t): return f"animation table: animation {i} past its end", 0
+        if any(t[first + size * k] == 0 for k in range(steps)):
+            return f"animation table: animation {i}: a step of 0 ticks", 0
+        frame = 32 * n if i < tiles else n
+        if any(word(t, first + size * k + 1) + frame > len(t) for k in range(steps)):
+            return f"animation table: animation {i}: a frame past its end", 0
+        if i < tiles:
+            for r in [word(t, e + 4 + 2 * n)] + [word(t, first + size * k + 3) for k in range(steps)]:
+                if r >= len(t) or r + 1 + 2 * t[r] > len(t):
+                    return f"animation table: animation {i}: runs past its end", 0
+                if any(not t[r + 2 + 2 * j] or t[r + 1 + 2 * j] + t[r + 2 + 2 * j] > n for j in range(t[r])):
+                    return f"animation table: animation {i}: runs outside its tiles", 0
+    if count > ANIM_TILES_MAX:
+        return f"animation table: {count} tiles in all (at most {ANIM_TILES_MAX})", 0
+    return None, tiles + palettes
+
+
 p = argparse.ArgumentParser()
 p.add_argument('template'); p.add_argument('output')
 p.add_argument('--mt', required=True, choices=('2', '4', '8', 'raw'))
@@ -141,6 +201,7 @@ p.add_argument('--scrolltable'); p.add_argument('--metatiles')
 p.add_argument('--tilemap')
 p.add_argument('--strips')
 p.add_argument('--lock-y', dest='lock_y', action='store_true')
+p.add_argument('--anims')
 a = p.parse_args()
 raw = a.mt == 'raw'
 if raw and not a.tilemap: fail("--mt raw requires --tilemap")
@@ -153,6 +214,7 @@ tiles = open(a.tiles, 'rb').read()
 palette = open(a.palette, 'rb').read()
 sprite_palette = open(a.sprite_palette, 'rb').read() if a.sprite_palette else b''
 strips = open(a.strips, 'rb').read() if a.strips else b''
+anims = open(a.anims, 'rb').read() if a.anims else b''
 
 # ---- validations (an editor should perform these same checks) ----
 
@@ -172,6 +234,10 @@ if a.strips:
     wrong, strip_count = strip_table(strips)
     if wrong: fail(wrong)
 
+if a.anims:
+    wrong, anim_count = anim_table(anims)
+    if wrong: fail(wrong)
+
 if raw:
     bank2_blob = open(a.tilemap, 'rb').read()
     if len(bank2_blob) < 4 + 2: fail("tilemap too short")
@@ -179,7 +245,7 @@ if raw:
     if 4 + W * H * 2 != len(bank2_blob): fail("inconsistent tilemap header")
     if len(bank2_blob) > BANK_SIZE: fail("tilemap too big (max 8190 entries)")
     if W < 32 or H < 24: fail("map smaller than one screen (min 32x24 tiles)")
-    bank3_extra = strips
+    bank3_extra = strips + anims
 else:
     st = open(a.scrolltable, 'rb').read()
     defs = open(a.metatiles, 'rb').read()
@@ -197,10 +263,10 @@ else:
     if len(defs) % B or word(defs, 0) != len(defs):
         fail("inconsistent metatile definitions table")
     if len(defs) > BANK_SIZE: fail("metatile definitions table too big (max 16 KiB)")
-    bank2_blob, bank3_extra = defs, st + strips
+    bank2_blob, bank3_extra = defs, st + strips + anims
 
 if 48 + len(tiles) + len(bank3_extra) > BANK_SIZE:
-    fail("tiles + scrolltable + strip table exceed the 16 KiB data bank")
+    fail("tiles + scrolltable + strip table + animation table exceed the 16 KiB data bank")
 
 # ---- patching: clear both banks, then write the blobs ----
 
@@ -209,8 +275,9 @@ rom[BANK3_OFFSET:BANK3_OFFSET + BANK_SIZE] = bytes(BANK_SIZE)
 
 rom[BANK2_OFFSET:BANK2_OFFSET + len(bank2_blob)] = bank2_blob
 
-flags = (FLAG_STRIPS if a.strips else 0) | (FLAG_LOCK_Y if a.lock_y else 0)
-desc = b'GSXV' + bytes((DATA_VERSION, mt, len(tiles) & 0xFF, len(tiles) >> 8, flags)) + bytes(7)
+flags = (FLAG_STRIPS if a.strips else 0) | (FLAG_LOCK_Y if a.lock_y else 0) | (FLAG_ANIMATIONS if a.anims else 0)
+version = DATA_VERSION_ANIMATIONS if a.anims else DATA_VERSION
+desc = b'GSXV' + bytes((version, mt, len(tiles) & 0xFF, len(tiles) >> 8, flags)) + bytes(7)
 rom[BANK3_OFFSET:BANK3_OFFSET + 16] = desc
 rom[BANK3_OFFSET + 0x10:BANK3_OFFSET + 0x20] = palette
 rom[BANK3_OFFSET + 0x20:BANK3_OFFSET + 0x30] = sprite_palette
@@ -222,7 +289,7 @@ rom[o:o + len(bank3_extra)] = bank3_extra
 #  which the patched banks do not touch)
 
 open(a.output, 'wb').write(rom)
-extra = f", {strip_count} strips" if a.strips else ""
+extra = (f", {strip_count} strips" if a.strips else "") + (f", {anim_count} animations" if a.anims else "")
 if raw:
     print(f"OK: {a.output} ({W}x{H} raw tiles, {len(tiles)//32} tile patterns{extra})")
 else:

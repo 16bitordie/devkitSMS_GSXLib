@@ -65,9 +65,13 @@ All three sizes have them; the API and the data stay the same.
 
 `GSXStrips.lib` runs the raster strips of [PARALLAX.md](PARALLAX.md) - the screen as horizontal bands of tile rows, each scrolled sideways its own way by the line interrupt - straight from the strip table an editor exports (PARALLAX.md §5): four calls, `GSL_stripsInit`, `GSL_stripsUpdate`, `GSL_stripsVBlank` and `GSL_stripsPause` (see [GSXStrips.h](src/GSXStrips.h) and PARALLAX.md §7). It is a library, linked only when called, and works over any of the three engine builds. `crt0_strips.rel` is an optional `crt0_sms.rel` whose IRQ vector takes the strips' line interrupts without SMSlib's ISR, 44 cycles cheaper each.
 
+### Tile and palette animations
+
+`GSXAnim.lib` plays the animation table of [ANIMATION.md](ANIMATION.md) - tiles whose patterns change in VRAM (every place the map shows them changes at once, wherever the window is) and palette entries whose colours change - straight from the table an editor exports (ANIMATION.md §3): `GSL_animInit`, `GSL_animUpdate` once a frame, `GSL_animVBlank` in the VBlank with a budget - tiles, each animation counting one more, so that it bounds the cycles (ANIMATION.md §5) - and `GSL_animLaunch` for the ones the game starts (see [GSXAnim.h](src/GSXAnim.h) and ANIMATION.md §4). It writes only the tiles whose pattern changes, an animation's tiles together, and what doesn't fit the budget at the next VBlank. It needs nothing else of GSXLib: a game without the map engine can use it.
+
 ### Background viewer (editor integration)
 
-The [viewer](viewer/) folder contains four **patchable template ROMs** (the three metatile sizes plus a raw-tilemap variant for backgrounds without metatiles) that let an editor implement a "test background in emulator" button with no compiler involved: the editor injects its exported binaries at fixed ROM offsets and launches the emulator. Since data version 3 a strip table can come along, and the viewers scroll the strips with GSXStrips. See [viewer/VIEWER.md](viewer/VIEWER.md) for the patch contract and a C# integration guide (`patch_rom.py` is the reference patcher implementation).
+The [viewer](viewer/) folder contains four **patchable template ROMs** (the three metatile sizes plus a raw-tilemap variant for backgrounds without metatiles) that let an editor implement a "test background in emulator" button with no compiler involved: the editor injects its exported binaries at fixed ROM offsets and launches the emulator. Since data version 3 a strip table can come along, and the viewers scroll the strips with GSXStrips; since data version 4 an animation table too, played with GSXAnim. See [viewer/VIEWER.md](viewer/VIEWER.md) for the patch contract and a C# integration guide (`patch_rom.py` is the reference patcher implementation).
 
 ### Rebuilding the library
 
@@ -76,7 +80,7 @@ cd src
 make            (or mingw32-make on Windows)
 ```
 
-This produces the six `.rel` modules (three sizes, full and sideways-only), `GSXStrips.lib` and `crt0_strips.rel` with your local SDCC (4.2.0 or newer required). The copies next to this README are the ones the viewer links.
+This produces the six `.rel` modules (three sizes, full and sideways-only), `GSXStrips.lib`, `GSXAnim.lib` and `crt0_strips.rel` with your local SDCC (4.2.0 or newer required). The copies next to this README are the ones the viewer links.
 
 ### Credits and license
 

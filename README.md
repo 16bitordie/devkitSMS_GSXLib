@@ -241,6 +241,7 @@ The `examples` folder contains a few complete buildable programs:
 * `gslib_demo` - Psidum's original GSLib demo: a small Zelda-style playable example with scrolling, metatile collisions, runtime map updates, sprites and PSG music
 * `gsxlib_scroll` - the GSXLib test bench: the same scrolling program built against the 2×2, 4×4 and 8×8 metatile variants (three ROMs showing a pixel-identical background, with border raster bands to compare the engine cost)
 * `gsxlib_sideways` - GSXLib's sideways-only modules on a stage one screen tall, with no rows of padding: the same screen as the full modules, a column a fifth cheaper (border raster bands and a headless check against the full modules)
+* `gsxlib_anim_test` - GSXLib's tile and palette animations (GSXAnim) over a set of animation tables, with a headless check of VRAM and CRAM after every VBlank against a model of the runtime
 * `gsxlib_demo` - the playable gslib_demo ported to GSXLib 4×4 metatiles, keeping the 16×16 gameplay granularity through per-quadrant properties/destruction tables
 * `gsxlib_parallax` - raster parallax strips (VDP line interrupt) over a GSXLib background: three bands scrolling at different speeds
 * `gsxlib_linescroll` - per-line raster effects over a GSXLib playfield using 2-scanline strips: four ROMs from one source (water wobble, flow gradient, elastic, layered parallax)
