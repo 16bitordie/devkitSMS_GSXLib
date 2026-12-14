@@ -22,6 +22,8 @@ The tables are written by [check/tables.py](check/tables.py), which holds a refe
 | 11 | patterns two animations share | |
 | 12 | tiles apart and given out of order: runs that split and join, a budget of 2 (a tile a VBlank) | |
 | 13-24 | refused: the version, 17 tile animations, 9 palette ones, 65 tiles in two and in one, no steps, a step of 0 ticks, unknown flags, 17 entries, runs that don't add up; and a table with nothing at all | |
+| 25 | an animation of two runs of 4 tiles apart, a budget of 7 and others: one call writes a run whole and part of the next | the first run waiting moves on to that one |
+| 26 | three animations of runs of 1 and 2 tiles apart, the budget changing every 25 frames | runs split every way |
 
 Controls: button 1 the next table, button 2 launches its animations one by one. The table's number shows top left, and `GSL_animInit`'s answer after an E when it refused it.
 

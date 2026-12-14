@@ -236,3 +236,13 @@ table("runs that don't add up", [dict(GOOD_PALETTE, entries=[3, 4], frames=[[1, 
                                       force_runs=[[3, 1]])], frames=4)
 table('a bad flag on a palette one', [palette([3], [[1], [2]], loop([2, 2]), flags=0x80)], frames=4)
 table('nothing at all', [], frames=4)
+
+# one call writing a run whole and part of the next: the first run waiting moves on to that one
+table('a run whole, then part of the next', [
+    tile([220, 221, 222, 223, 230, 231, 232, 233], ids(20000, 8, 3), loop([5, 7, 6])),
+], frames=200, budget=7, budgets={40: 4, 80: 6, 120: 9, 160: 2})
+table('runs split every way', [
+    tile([300, 301, 303, 304, 306, 307], ids(21000, 6, 4), loop([3, 4, 2, 5])),
+    tile([310, 311, 313, 314, 316, 317], ids(22000, 6, 3), pingpong([2, 3, 4])),
+    tile([320, 322, 324], ids(23000, 3, 2), loop([1, 2])),
+], frames=240, budget=3, budgets={25: 5, 50: 8, 75: 2, 100: 6, 125: 4, 150: 7, 175: 10, 200: 3})

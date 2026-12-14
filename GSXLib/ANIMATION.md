@@ -202,16 +202,18 @@ in Z80 cycles:
   The flame's 2 tiles: ~1,950 cycles that VBlank. Water cycling 3 colours
   side by side: ~720.
 * **The budget's bound**: a unit of the budget - a tile, or an animation -
-  takes 706 cycles at the most (an animation of N tiles, each in a run of
-  its own: 450 + 706 N over its N + 1 units; a lantern's 2 tiles side by
-  side: 450 + 180 + 1,052 over 3), so the tiles a `GSL_animVBlank(budget)`
-  writes take at most
-  **280 + 706 x budget** cycles, its colours aside. A game whose VBlank has
-  C cycles left after its own writes can write the colours first
-  (`GSL_animVBlank(0)`), then pass `(C - 280) / 706` and some margin: 5,000
-  cycles, a budget of 6. GSXLib's viewer does that, C from the V counter
-  (`anim_budget()` in [viewer/main.c](viewer/main.c)).
-* Code: 2,468 bytes. RAM: 920 bytes (its 24 animations, the runs waiting,
+  takes 712 cycles at the most, a tile alone in its run (its address, its 32
+  bytes and the run's bookkeeping); an animation's own work takes less. So
+  the tiles a `GSL_animVBlank(budget)` writes take at most
+  **290 + 712 x budget** cycles, its colours aside. Measured on the 27
+  tables, no call came within 100 cycles of it; the heaviest a unit took
+  was 678 (3 tiles in 3 runs: 2,992 cycles for 4 units), and a lantern's 2
+  tiles side by side take 1,682 for 3. A game whose VBlank has C cycles left
+  after its own writes can write the colours first (`GSL_animVBlank(0)`),
+  then pass `(C - 290) / 712`, less what its own code takes between the two:
+  5,000 cycles, a budget of 6. GSXLib's viewer does that, C from the V
+  counter (`anim_budget()` in [viewer/main.c](viewer/main.c)).
+* Code: 2,473 bytes. RAM: 920 bytes (its 24 animations, the runs waiting,
   the queues).
 
 MasterTile's meter of the heaviest frame works these out from the same

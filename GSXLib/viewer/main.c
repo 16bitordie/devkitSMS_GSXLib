@@ -57,7 +57,7 @@
    the tiles are written, in units of ANIM_UNIT cycles at the most - a tile, or
    an animation (ANIMATION.md section 5) */
 #define ANIM_UNIT           720
-#define ANIM_FIXED          400     /* GSL_animVBlank's own, and anim_budget's after the V counter */
+#define ANIM_FIXED          500     /* GSL_animVBlank's own (~290), and anim_budget's after the V counter */
 #define VBLANK_LINES        70      /* NTSC: lines 192 to 261 */
 
 #define SCREEN_WIDTH    256

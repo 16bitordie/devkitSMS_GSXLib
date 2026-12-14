@@ -861,7 +861,12 @@ writeSome:
     ld a, d
     adc a, (hl)
     ld (hl), a
-    pop hl                              ; (its first run waiting stays this one)
+    dec hl                              ; this run is its first waiting now: the
+    ex de, hl                           ; runs before it in this call are written
+    pop hl                              ; -> its first run waiting
+    ld (hl), e
+    inc hl
+    ld (hl), d
     ret
 
 ; A tiles from HL through port C
