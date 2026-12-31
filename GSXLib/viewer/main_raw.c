@@ -69,7 +69,8 @@ unsigned char anim_budgets[VBLANK_LINES];   /* the budget with so many lines of 
 /* what GSL_stripsInit's answers mean */
 static const unsigned char *const strips_errors[] = {
   "", "STRIPS: BAD COUNT", "STRIPS: BAD LINES", "STRIPS: BAD MODE OR FLAG",
-  "STRIPS: BAD WAVE", "STRIPS: TOO MANY", "STRIPS: NO CRT0_STRIPS"};
+  "STRIPS: BAD WAVE", "STRIPS: TOO MANY", "STRIPS: NO CRT0_STRIPS",
+  "STRIPS: BAD COLORS"};
 
 /* what GSL_animInit's answers mean */
 static const unsigned char *const anim_errors[] = {

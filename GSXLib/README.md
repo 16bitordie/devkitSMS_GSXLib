@@ -63,7 +63,7 @@ All three sizes have them; the API and the data stay the same.
 
 ### Raster strips (parallax)
 
-`GSXStrips.lib` runs the raster strips of [PARALLAX.md](PARALLAX.md) - the screen as horizontal bands of tile rows, each scrolled sideways its own way by the line interrupt - straight from the strip table an editor exports (PARALLAX.md §5): four calls, `GSL_stripsInit`, `GSL_stripsUpdate`, `GSL_stripsVBlank` and `GSL_stripsPause` (see [GSXStrips.h](src/GSXStrips.h) and PARALLAX.md §7). It is a library, linked only when called, and works over any of the three engine builds. `crt0_strips.rel` is an optional `crt0_sms.rel` whose IRQ vector takes the strips' line interrupts without SMSlib's ISR, 44 cycles cheaper each.
+`GSXStrips.lib` runs the raster strips of [PARALLAX.md](PARALLAX.md) - the screen as horizontal bands of tile rows, each scrolled sideways its own way by the line interrupt - straight from the strip table an editor exports (PARALLAX.md §5): four calls, `GSL_stripsInit`, `GSL_stripsUpdate`, `GSL_stripsVBlank` and `GSL_stripsPause` (see [GSXStrips.h](src/GSXStrips.h) and PARALLAX.md §7). A band, or a zone of the playfield, can have colours of its own, changed between two scanlines - water, a cave - and the game can move it up and down the screen while it runs (`GSL_stripsMove`) and change its colours (`GSL_stripsSetColor`). It is a library, linked only when called, and works over any of the three engine builds. `crt0_strips.rel` is an optional `crt0_sms.rel` whose IRQ vector takes the strips' line interrupts without SMSlib's ISR, 44 cycles cheaper each.
 
 ### Tile and palette animations
 

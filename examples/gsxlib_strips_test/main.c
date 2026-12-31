@@ -178,6 +178,67 @@ static const unsigned char t_taperOne[] = {GSL_STRIPS_V2, 5,
   90, GSL_STRIP_GRADIENT | GSL_STRIP_WAVE | GSL_STRIP_TAPER | 0, W(0x0040), W(0x0100), 9, 16, W(0x0010), 0,
   91, 0, W(0x0100)};
 
+/* colours: a playfield with water, three colours of one line; the top strip's,
+   what the VBlank puts back */
+static const unsigned char t_water[] = {GSL_STRIPS_V2, 2,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3F, 0x20, 0x00,
+  96, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3C, 0x30, 0x10};
+
+/* two colours: each cut by itself, the interrupt as it comes, but the one on
+   line 80, under a strip with a value a line */
+static const unsigned char t_pairs[] = {GSL_STRIPS_V2, 5,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3F, 0x20, 0x00,
+  30, GSL_STRIP_COLORS | 0, W(0x0080), 1, GSL_COLORS_TWO | 1, 0x0F, 0x01, 0x00,
+  60, GSL_STRIP_COLORS | GSL_STRIP_WAVE | GSL_STRIP_HALF | 0, W(0x0100), 3, 16, W(0x0040),
+    1, GSL_COLORS_TWO | 1, 0x3C, 0x10, 0x00,
+  80, GSL_STRIP_COLORS | GSL_STRIP_WAVE | 1, W(0x0040), 4, 20, W(0x0020), 1, GSL_COLORS_TWO | 1, 0x33, 0x11, 0x00,
+  100, GSL_STRIP_COLORS | 0, W(0x0100), 1, GSL_COLORS_TWO | 1, 0x3F, 0x20, 0x00};
+
+/* stairs: three lines and two, on strips with a value a line and every 2, the
+   scroll of each line written on the way, sprites' colours too */
+static const unsigned char t_stairs[] = {GSL_STRIPS_V2, 4,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 4, 1, 0x3F, 0x20, 0x00, 4, 0x03, 0x02, 0x01, 17, 0x0F, 0x0C, 0x08, 29, 1, 2, 3,
+  70, GSL_STRIP_COLORS | GSL_STRIP_WAVE | 0, W(0x0100), 4, 32, W(-0x0060),
+    3, 1, 0x3C, 0x30, 0x10, 4, 0x33, 0x22, 0x11, 17, 0x3F, 0x2A, 0x15,
+  110, GSL_STRIP_COLORS | GSL_STRIP_GRADIENT | GSL_STRIP_HALF | 1, W(0x0200), W(0x0020),
+    2, 1, 0x0C, 0x08, 0x04, 29, 0x3F, 0x3F, 0x3F,
+  150, GSL_STRIP_COLORS | 0, W(0x0100), 4, 1, 0x3F, 0x20, 0x00, 4, 0x03, 0x02, 0x01, 17, 0x0F, 0x0C, 0x08, 29, 1, 2, 3};
+
+/* one run: foam two lines tall over the water, and a strip with no colours
+   that starts on its lines; then cuts three lines apart, the closest two by
+   themselves can be */
+static const unsigned char t_foam[] = {GSL_STRIPS_V2, 7,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 2, 1, 0x3F, 0x20, 0x00, 4, 0x03, 0x00, 0x00,
+  100, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3F, 0x3F, 0x3F,
+  102, GSL_STRIP_COLORS | GSL_STRIP_WAVE | 0, W(0x0100), 2, 24, W(0x0040), 2, 1, 0x3C, 0x30, 0x10, 4, 0x30, 0x00, 0x00,
+  103, 1, W(0x0080),
+  140, GSL_STRIP_COLORS | 0, W(0x0040), 1, 1, 0x0F, 0x01, 0x02,
+  144, GSL_STRIP_COLORS | 0, W(0x0080), 1, 1, 0x3F, 0x11, 0x12,
+  148, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3F, 0x21, 0x22};
+
+/* the first line a cut can be on, with strips on every line above it, and the
+   last: the bottom one */
+static const unsigned char t_cutEdges[] = {GSL_STRIPS_V2, 6,
+  0, GSL_STRIP_COLORS | 0, W(0x0040), 1, 1, 0x3F, 0x20, 0x00,
+  1, 0, W(0x0080),
+  2, 1, W(0x0100),
+  3, 2, W(0x0030),
+  4, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3C, 0x30, 0x10,
+  191, GSL_STRIP_COLORS | 0, W(0x0080), 1, GSL_COLORS_TWO | 1, 0x0F, 0x01, 0x10};
+
+/* the most: every colour of the palette, twice, and a run to the bottom */
+static const unsigned char t_cutMost[] = {GSL_STRIPS_V2, 4,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 11, 0, 0, 0x3F, 0x20, 3, 0, 0x03, 0, 6, 1, 2, 3, 9, 4, 5, 6, 12, 7, 8, 9,
+    15, 10, 11, 12, 18, 13, 14, 15, 21, 16, 17, 18, 24, 19, 20, 21, 27, 22, 23, 24, 29, 24, 25, 26,
+  60, GSL_STRIP_COLORS | GSL_STRIP_WAVE | 0, W(0x0100), 4, 32, W(-0x0060),
+    11, 0, 1, 0x3C, 0x30, 3, 0, 0x33, 0, 6, 11, 12, 13, 9, 14, 15, 16, 12, 17, 18, 19,
+    15, 20, 21, 22, 18, 23, 24, 25, 21, 26, 27, 28, 24, 29, 30, 31, 27, 32, 33, 34, 29, 34, 35, 36,
+  120, GSL_STRIP_COLORS | 0, W(0x0100),
+    11, 0, 0, 0x3F, 0x20, 3, 0, 0x03, 0, 6, 1, 2, 3, 9, 4, 5, 6, 12, 7, 8, 9,
+    15, 10, 11, 12, 18, 13, 14, 15, 21, 16, 17, 18, 24, 19, 20, 21, 27, 22, 23, 24, 29, 24, 25, 26,
+  185, GSL_STRIP_COLORS | 0, W(0x0080), 7, 1, 1, 2, 3, 1, 4, 5, 6, 1, 7, 8, 9, 1, 10, 11, 12, 1, 13, 14, 15,
+    1, 16, 17, 18, 1, 0x0F, 0x01, 0x02};
+
 /* refused, too many: interrupts (a value every line on 140 lines), waves
    (three), gradients (nine) */
 static const unsigned char t_tooMany[] = {GSL_STRIPS_V2, 2,
@@ -223,7 +284,7 @@ static const unsigned char t_mode3[] = {GSL_STRIPS_V2, 2,
   0, 0, W(0x0100),
   50, 3, W(0x0100)};
 static const unsigned char t_badFlag[] = {GSL_STRIPS_V2, 1,
-  0, 0x40, W(0x0100)};
+  0, 0x80, W(0x0100)};
 static const unsigned char t_v1flag[] = {1,
   0, GSL_STRIP_GRADIENT, W(0x0100)};
 
@@ -275,6 +336,54 @@ static const unsigned char t_taperLong[] = {GSL_STRIPS_V2, 2,
   0, GSL_STRIP_WAVE | GSL_STRIP_TAPER, W(0x0100), 0, 24, W(0x0010), 1,
   128, 0, W(0x0100)};
 
+/* refused, the colours: the top strip with none; a cut on line 3; no lines of
+   them; 12; an entry past the palette, one with a bit it has not; two colours
+   on a strip of two lines, and on the top one; a cut before the last line of
+   the one above, and one past the bottom; more than there is room for */
+#define TOP_COLORS  0, GSL_STRIP_COLORS | 0, W(0x0100), 1, 1, 0x3F, 0x20, 0x00
+#define LINE_COLORS 1, 1, 2, 3
+static const unsigned char t_colNoTop[] = {GSL_STRIPS_V2, 2,
+  0, 0, W(0x0100),
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 1, LINE_COLORS};
+static const unsigned char t_colLine3[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  3, GSL_STRIP_COLORS | 0, W(0x0100), 1, LINE_COLORS};
+static const unsigned char t_colNone[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 0};
+static const unsigned char t_col12[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 12, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS,
+    LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS};
+static const unsigned char t_col30[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 1, 30, 1, 2, 3};
+static const unsigned char t_colBit[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 1, 0x21, 1, 2, 3};
+static const unsigned char t_colTwo2[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 2, GSL_COLORS_TWO | 1, 1, 2, 3, LINE_COLORS};
+static const unsigned char t_colTwoTop[] = {GSL_STRIPS_V2, 2,
+  0, GSL_STRIP_COLORS | 0, W(0x0100), 1, GSL_COLORS_TWO | 1, 0x3F, 0x20, 0x00,
+  50, 0, W(0x0080)};
+static const unsigned char t_colClose[] = {GSL_STRIPS_V2, 3,
+  TOP_COLORS,
+  50, GSL_STRIP_COLORS | 0, W(0x0100), 3, LINE_COLORS, LINE_COLORS, LINE_COLORS,
+  52, GSL_STRIP_COLORS | 0, W(0x0100), 1, LINE_COLORS};
+static const unsigned char t_colBottom[] = {GSL_STRIPS_V2, 2,
+  TOP_COLORS,
+  190, GSL_STRIP_COLORS | 0, W(0x0100), 3, LINE_COLORS, LINE_COLORS, LINE_COLORS};
+#define TEN_LINES  10, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, LINE_COLORS, \
+  LINE_COLORS, LINE_COLORS, LINE_COLORS
+static const unsigned char t_colFull[] = {GSL_STRIPS_V2, 6,
+  TOP_COLORS,
+  20, GSL_STRIP_COLORS | 0, W(0x0100), TEN_LINES,
+  40, GSL_STRIP_COLORS | 0, W(0x0100), TEN_LINES,
+  60, GSL_STRIP_COLORS | 0, W(0x0100), TEN_LINES,
+  80, GSL_STRIP_COLORS | 0, W(0x0100), TEN_LINES,
+  100, GSL_STRIP_COLORS | 0, W(0x0100), TEN_LINES};
+
 /* the playfield alone: nothing to run */
 static const unsigned char t_alone[] = {1, 0, 0, W(0x0100)};
 
@@ -283,11 +392,14 @@ const unsigned char *const tables[] = {
   t_topHalf, t_line1, t_all, t_most,
   t_lake, t_taperUp, t_taperTwo, t_taperPlain, t_plainTaper, t_taperMost,
   t_taperStill, t_taperOne,
+  t_water, t_pairs, t_stairs, t_foam, t_cutEdges, t_cutMost,
   t_tooMany, t_waves3, t_grads9, t_badLines, t_notTop, t_row24, t_line192,
   t_mode3, t_badFlag, t_v1flag, t_none, t_v1nine, t_v2seventeen,
   t_badWave, t_bigWave, t_shortWave,
   t_taperBare, t_taperFlat, t_taperBig, t_taper3, t_taperFull, t_taperBeside,
-  t_taperLong, t_alone};
+  t_taperLong,
+  t_colNoTop, t_colLine3, t_colNone, t_col12, t_col30, t_colBit, t_colTwo2,
+  t_colTwoTop, t_colClose, t_colBottom, t_colFull, t_alone};
 #define TABLES (sizeof(tables) / sizeof(tables[0]))
 
 /* ---- state (global, for headless checks) -------------------------------- */
@@ -296,6 +408,12 @@ unsigned char sel;                /* the table running */
 unsigned char answer;             /* GSL_stripsInit's for it */
 unsigned char manual;             /* the camera on the pad */
 unsigned char poked;              /* sel changed from outside */
+/* moves - some, one after the other - or a colour asked from outside, and what
+   GSL_stripsMove and GSL_stripsSetColor said */
+#define MOVES 3
+unsigned char moveAsked, moveStrip[MOVES], moveCount[MOVES], moveLine[MOVES], moveAnswer[MOVES];
+unsigned int busy;                /* a frame that takes longer: ~60 cycles each */
+unsigned char colorAsked, colorStrip, colorEntry, colorValue, colorAnswer;
 unsigned int camX = 40000;        /* the window's x: past 32767, so init's move is too */
 unsigned int scriptT;             /* frames into the camera's script */
 
@@ -365,6 +483,7 @@ static void loadTiles (void)
 void main (void)
 {
   unsigned int kp, ks, i;
+  unsigned char m;
 
   SMS_displayOff();
   SMS_VRAMmemsetW(0, 0x0000, 16384);
@@ -394,10 +513,20 @@ void main (void)
       if (ks & PORT_A_KEY_LEFT) camX -= (ks & PORT_A_KEY_UP) ? 8 : 1;
       if (ks & PORT_A_KEY_RIGHT) camX += (ks & PORT_A_KEY_UP) ? 8 : 1;
     }
+    if (moveAsked) {
+      for (m = 0; m != moveAsked; ++m)
+        moveAnswer[m] = GSL_stripsMove(moveStrip[m], moveCount[m], moveLine[m]);
+      moveAsked = 0;
+    }
     GSL_stripsUpdate(camX);
+    while (busy) --busy;
 
     SMS_waitForVBlank();
     SMS_copySpritestoSAT();
+    if (colorAsked) {
+      colorAnswer = GSL_stripsSetColor(colorStrip, colorEntry, colorValue);
+      colorAsked = 0;
+    }
     GSL_stripsVBlank();
 
     kp = SMS_getKeysPressed();

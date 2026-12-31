@@ -28,8 +28,8 @@ def on_step(pc, cycles):
 
 
 order = list(tables)
-sel, frames = order[0], 0
-common.select(sms, sel)
+sel, frames = 0, 418                    # the first one chosen once the ROM is up
+order.insert(0, sel)
 for kind, what, now in sms.frames(10 ** 9, lambda f: 0, (jump, after), step=1, on_step=on_step):
     if kind == 'int':
         frames += 1
@@ -48,7 +48,8 @@ for kind, what, now in sms.frames(10 ** 9, lambda f: 0, (jump, after), step=1, o
         state['cycles'] = 0
     elif what == after and state['in']:
         state['in'] = False
-        results.setdefault(sel, []).append(state['cycles'])
+        if len(order) <= len(tables):
+            results.setdefault(sel, []).append(state['cycles'])
 
 for t in tables:
     r = results.get(t, [])

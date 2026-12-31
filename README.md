@@ -244,6 +244,7 @@ The `examples` folder contains a few complete buildable programs:
 * `gsxlib_anim_test` - GSXLib's tile and palette animations (GSXAnim) over a set of animation tables, with a headless check of VRAM and CRAM after every VBlank against a model of the runtime
 * `gsxlib_demo` - the playable gslib_demo ported to GSXLib 4×4 metatiles, keeping the 16×16 gameplay granularity through per-quadrant properties/destruction tables
 * `gsxlib_parallax` - raster parallax strips (VDP line interrupt) over a GSXLib background: three bands scrolling at different speeds
+* `gsxlib_flood` - a stage that floods, with GSXLib's strips runtime (GSXStrips): bands of sky and zones of the playfield with colours of their own, changed between two scanlines, and water that rises and falls as the game runs, with foam, waves and sprites half under it
 * `gsxlib_linescroll` - per-line raster effects over a GSXLib playfield using 2-scanline strips: four ROMs from one source (water wobble, flow gradient, elastic, layered parallax)
 * `gsxlib_layers_1px` - the layered parallax at true 1-scanline granularity with **zero jitter**: the classic HALT method on a custom crt0 (32 one-line depth layers, one HALT-locked scroll write per scanline)
 * `gsxlib_foreground_1px` - the mirror of `gsxlib_layers_1px`: a 1-scanline *foreground* band running faster than the playfield (~2x at the top) and decelerating to 1:1 at its lower edge (overhead canopy / low clouds), same zero-jitter HALT machinery

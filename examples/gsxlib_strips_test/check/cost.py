@@ -1,9 +1,8 @@
 """What GSXStrips costs a frame, table by table, on the test ROM: the cycles
 of the main loop's GSL_stripsUpdate (entry to return; the calls an interrupt
 broke into are counted apart) with the window moving and still - the most
-of the moving ones is a jump's - and the line interrupts' (from the chain:
-116 cycles each, 230 where one sets a count, 35 more the frame's first and
-5 the last, the 13 of each acceptance included - as measured in ONIKIRI).
+of the moving ones is a jump's - and the line interrupts', their acceptance
+included, from what the chain is and what each handler takes (GSXStrips.c).
 
     python cost.py [frames per table]
 """
@@ -12,6 +11,25 @@ import sys
 
 import common
 import model
+
+
+
+def interrupts(st):
+    """a frame's interrupts, in cycles: 113 each, 217 where it sets a count,
+    236 the last before a cut's and of all, 35 more the first. A cut's: from the
+    sync's to the end of its run, or a pair's"""
+    total = 35
+    for k, ((line, what, lines, s), c) in enumerate(zip(st.its, st.counts)):
+        other = k + 1 == len(st.its) or st.its[k + 1][1] in ('sync', 'pair')
+        if what == 'line':
+            total += 236 if other else 113 if c is None else 217
+        elif what == 'run':
+            n = model.Strips.length(s)
+            total += 228 + 228 * (n - 1) + (331 if len(lines) > n else 294) + (125 if other else 96)
+        elif what == 'pair':
+            total += 406 if other else 387
+    return total
+
 
 frames_each = int(sys.argv[1]) if len(sys.argv) > 1 else 400
 sp, sms = common.load(camera='_camX')
@@ -35,10 +53,9 @@ for kind, what, now in sms.frames(10 ** 9, lambda f: 0, (upd, ret, s['_GSL_strip
     if kind != 'bp':
         continue
     if what == s['_GSL_stripsInit']:
-        t = bytes(sms.mem[sms.m.hl + i] for i in range(200))
+        t = bytes(sms.mem[sms.m.hl + i] for i in range(1024))
         if st.init(t[:model.table_size(t)]) == 0 and st.irqs:
-            slow = sum(1 for c in st.counts if c is not None)
-            irqcost[sms.peek(s['_sel'])] = (st.irqs - slow) * 116 + slow * 230 + 35 + 5
+            irqcost[sms.peek(s['_sel'])] = interrupts(st)
     elif what == upd:
         entry = (now, len(events), sms.peek(s['_camX'], 'w'))
     elif what == ret and entry:

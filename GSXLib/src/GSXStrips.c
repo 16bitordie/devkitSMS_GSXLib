@@ -10,7 +10,7 @@
    Master System 2 and in Emulicious with
    examples/gsxlib_line_timing): for each of those lines
    the counter runs out the line before, and the
-   interrupt writes the value 63 cycles in. The counter
+   interrupt writes the value 61 cycles in. The counter
    (VDP register 10) reloads, when it runs out, with what
    the register holds then, so each interrupt can only set
    the count after next: the VBlank's count runs out twice
@@ -20,6 +20,23 @@
    changes: within a run of lines it doesn't, and those
    interrupts are the short ones. The last sets 255,
    which never runs out in a frame.
+
+   The colours a strip has of its own change between the
+   line above it and its first: a cut. The palette takes
+   three there with no trace on the screen, if they are
+   written on the right cycles (measured on the same
+   console with examples/gsxlib_line_colors); more take a
+   line for each three, down the strip's first ones. To
+   be on those cycles, the interrupt of a cut finds the
+   CPU asleep in the one before it, and holds it for all
+   its lines of colours, writing the scrolls of those
+   lines on the way. The VBlank writes the top strip's.
+
+   Which interrupts there are, what each is and the counts
+   they set is the chain, a table init lays out. When the
+   game moves a strip it is laid out again in another, and
+   the VBlank that shows the first frame with the strip on
+   its new line changes one for the other.
 
    The interrupts dispatch through the shadow registers
    (crt0_strips.s: ex af,af' / exx / jp (hl)): HL' the
@@ -54,9 +71,9 @@
    its values: at a calm pace, a couple of bytes.
 
    All of it is assembly, init and the jumps too: in C
-   they took twice the room of all of this, and SDCC's
-   32-bit arithmetic besides. examples/gsxlib_strips_test
-   is the ROM it is checked with.
+   it took twice the room, and SDCC's 32-bit arithmetic
+   besides. examples/gsxlib_strips_test is the ROM it is
+   checked with.
    ************************************************** */
 
 #include "SMSlib.h"
@@ -78,6 +95,36 @@
 #define TAPER_HEAD      5       /* a tapered wave's room, before its px */
 #define TURN            128     /* the steps of a turn its px go by */
 #define PROGRAM_ROOM    (3 * GSL_STRIPS_MAX + 3 * GRADIENTS_MAX + 5 * WAVES + 1)
+#define SEG_ROOM        192     /* the chain's table: 11 bytes a strip at the most */
+#define CUT_FIRST       4       /* the first line a cut can be on */
+
+/* a strip's record, by columns: strips[S_x + strip], and one more line, 192,
+   past the last. Plain numbers: sdasz80 takes a displacement in parentheses
+   for an address */
+#define S_COLUMN        17              /* GSL_STRIPS_MAX + 1 */
+#define S_LINE          0               /* its first line */
+#define S_STEP          17              /* lines from a value to the next: 1, 2; 0 one value */
+#define S_RUN           34              /* the lines of the run of cuts it starts, and: */
+#define RUN_LINES       0x3F
+#define RUN_BOUND       0x40            /* it starts on a line of the run before */
+#define RUN_TWO         0x80            /* its cut is of two colours */
+#define S_COUNT         51              /* where program has its values' count, 0 one
+                                           value, HEIGHT_FIXED a count no move changes */
+#define HEIGHT_FIXED    0xFF
+#define S_CUT           68              /* where colors has its colours: 0 none */
+#define S_CUT_LINES     85              /* and how many lines of them */
+#define S_COLUMNS       6
+
+/* what each interrupt of the chain is (gs_put): the ones of a strip's line, a
+   cut's - the sync, with a scroll to write or without, and the run it sleeps
+   for, or a cut of two colours by itself - and the end */
+#define I_LINE          0
+#define I_SYNC          1
+#define I_SYNC_VALUE    2
+#define I_PAIR          3
+#define I_END           4
+#define I_RUN           5
+#define I_NONE          6
 
 /* the fill program's operations (fillTable) */
 #define OP_END          0
@@ -125,16 +172,45 @@ static unsigned char waveRam[256 * WAVES];
 static unsigned char program[PROGRAM_ROOM];
 static unsigned char *fillOut;
 
-/* The chain: irqs interrupts a frame - the VBlank's dummies with them - each
-   writing its value of the table being shown (values[t][1 + i]; [0] is the
-   VBlank's). segTable: the interrupts to the first that sets a count, then
-   for each that does, the count and the interrupts to the next (0 after the
-   last). Init lists the lines the interrupts come on in values[0] */
+static unsigned char strips[S_COLUMNS * S_COLUMN];
+
+/* The colours: five times the top strip's lines of them, then each line - an
+   entry and three colours -, for the VBlank; then the runs of cuts, down the
+   screen: four times the run's lines and one, then each line as the top's
+   and 1 if the one after it has a scroll of its own */
+static unsigned char colors[GSL_STRIPS_COLORS_ROOM];
+static unsigned char *cutNext;              /* the next run */
+
+/* The chain: each interrupt of a frame writes its value of the table being
+   shown (values[t][1 + i]; [0] is the VBlank's), and a run of cuts those of
+   its lines; irqs values in all, the VBlank's dummies' with them. segTable:
+   the count the VBlank starts and the interrupts to the first that sets one;
+   then, for each that does, the count and the interrupts to the next - 0 where
+   the next is none like them: its handler follows, a cut's or, past the last,
+   GSL_stripsIdle. After a cut's handler, the counts it sets - a sync's and its
+   run's, or the pair's - and the interrupts to the next again. One table is
+   shown while a move of the strips lays the other out */
 static unsigned char irqs;
-static unsigned char leading;               /* dummies before the first change */
-static unsigned char middle;                /* a dummy second, after the first */
-static unsigned char countStart;            /* the count the VBlank starts */
-static unsigned char segTable[1 + 2 * IRQS_ROOM];
+/* how far the chain is laid out: its columns, L_x. A move keeps in laidTo what
+   it was before the strip above the first that moves, laidStrip, with its place
+   in the table: the next one goes on from there */
+static unsigned char lay[9];
+#define L_LEADING       _lay + 0        /* dummies before the first change */
+#define L_MIDDLE        _lay + 1        /* a dummy second, after the first */
+#define L_FIRST         _lay + 2        /* 0 no interrupt yet, 1 one on line 0, 2 */
+#define L_FREE          _lay + 3        /* the first line no run writes the scroll of */
+#define L_LAST          _lay + 4        /* the line of the last interrupt */
+#define L_WHAT          _lay + 5        /* what the last two are */
+#define L_REG           _lay + 7        /* the count register 10 has */
+#define L_SINCE         _lay + 8        /* the interrupts since one set it */
+#define LAY             9
+static unsigned char laidTo[LAY];
+static unsigned char laidAt;
+static unsigned char laidStrip;             /* 0xFF: none */
+static unsigned char segTable[2][SEG_ROOM];
+static unsigned char *segShown;
+static unsigned char *segBack;
+static unsigned char laid;                  /* segBack is the next frame's */
 static unsigned char *segNext;              /* the interrupt's place in it */
 static unsigned char values[2][1 + IRQS_ROOM];
 static unsigned char *filling;
@@ -150,12 +226,22 @@ static unsigned char iV1;                   /* nonzero: a version 1 table */
 static unsigned char iCount;                /* its strips */
 static const unsigned char *iFirst;         /* its first */
 static unsigned char iStrip, iFlags, iLine, iEnd, iSamples;
+static unsigned char iTop;                  /* the top strip has colours */
 static unsigned int iSpeed;
 static const unsigned char *iExtra;         /* the strip's end speed, or wave */
 static const unsigned char *iWaveAt;
 static const unsigned char *iNext;
-static unsigned char *iIrqAt;               /* where its first interrupt's line goes */
 static unsigned char *iProgram;
+static unsigned char *iRun;                 /* the run of cuts open: where it starts */
+static unsigned char iRunLines;             /* its lines; 0: none open */
+static unsigned char *iRunAt;               /* the column of the strip that starts it */
+static unsigned char iJoins;                /* the next cut goes on with it */
+static unsigned char lValues;               /* the values of all the strips */
+static unsigned char lSync;                 /* a sync has a scroll to write */
+static unsigned char lMark;                 /* the strip to keep how far it is at */
+static unsigned char mFirst, mCount, mBy;   /* a move: its strips, and lines down */
+static unsigned char mValues;               /* the values of the two it makes taller or
+                                               shorter */
 static unsigned char iPlain;                /* the table's plain waves */
 static unsigned char iPage;                 /* the next one's page of waveRam */
 static unsigned char *iRoom;                /* the next tapered one's room */
@@ -168,60 +254,235 @@ static unsigned char *tNext;                /* past its room */
 static unsigned char tPass, tValue;         /* the pass, the value */
 static unsigned char tBack;                 /* 63: the steps of a half the other way */
 
+extern volatile _Bool VDPBlank;             /* SMSlib's: a VBlank came since the last wait */
+
 /* ---- the interrupt ------------------------------------------------------ */
 
 /* The handlers come in with the shadow registers in - HL' themselves, DE'
    the next value, B' the interrupts to the next one that sets a count, C'
    the VDP's control port - 25 cycles after the Z80 starts taking the
    interrupt. GSL_stripsIdle is anything with no strip's line due: SMS_isr,
-   with the registers the interrupt found. The frame's first checks it is not
-   the VBlank's (a frame armed too late leaves the dispatch on it), then is
-   as the rest: the value written 63 cycles in (98 the first), the interrupt
-   taken off, and, where it sets one, the count after next. 116 cycles, 230
-   with a count (235 the last), the first 35 more */
+   with the registers the interrupt found; and, on a VBlank the main loop isn't
+   waiting for - its frame has taken longer: SMS_waitForVBlank clears VDPBlank
+   while it waits -, the frame on show armed again, or the whole screen would
+   have the scroll and the colours the last strip left. The frame's first
+   handler checks it is not the VBlank's (a frame armed too late leaves the
+   dispatch on it), then is as the rest: the value written 61 cycles in (96 the
+   first), the interrupt taken off, and, where it sets one, the count after
+   next. 113 cycles, 217 with a count (236 the last before a cut, and of all),
+   the first 35 more.
+
+   The colours change between the picture of a line and the next one's: a
+   Master System 2 draws nothing for ~54 cycles, and takes three colours then,
+   16 cycles apart, if the first is written 200 to 209 cycles after the
+   interrupt of the line before the cut comes, two 24 apart from 188 to 217
+   (examples/gsxlib_line_colors). Three need the CPU waiting: an interrupt two
+   lines before the cut's (gs_hSync) sleeps till the next one, whose handler
+   (gs_hCut) then holds the CPU for as many lines as the run has, 228 cycles
+   each, with the scroll of each line on the way. Two take the interrupt as
+   it comes (gs_hPair), up to 23 cycles late */
 void GSL_stripsIdle (void) __naked
 {
   __asm
-    exx
+    ld a, (_armed)
+    or a, a
+    jr z, 1$                            ; nothing runs
+    ld a, (_VDPBlank)
+    or a, a
+    jr nz, 2$
+1$: exx
     ex af, af'                          ; '
     jp _SMS_isr
+2$: in a, (0x7E)
+    cp a, #0xC0
+    jr c, 1$                            ; not the VBlank
+    exx
+    ex af, af'                          ; '
+    call _SMS_isr
+    push af
+    push bc
+    push de
+    push hl
+    ld hl, (_showing)
+    call _arm
+    pop hl
+    pop de
+    pop bc
+    pop af
+    ret
 
 _gs_hFirst::
     in a, (0x7E)                        ; the V counter: no flag touched
     cp a, #0xC0
     jr nc, _GSL_stripsIdle              ; the VBlank interrupt
     ld hl, #_gs_hRun                    ; then the rest of the chain
-_gs_hRun::
+_gs_hRun::                              ; 25
     ld a, (de)                          ; 7
-    out (c), a                          ; 12
+    out (0xBF), a                       ; 11
     ld a, #0x88                         ; 7  register 8, the horizontal scroll
-    out (c), a                          ; 12 63 in: shows from the next line
-    in a, (c)                           ; 12 the interrupt taken off
+    out (0xBF), a                       ; 11 61 in: shows from the next line
+    in a, (0xBF)                        ; 11 the interrupt taken off
     inc de                              ; 6
-    djnz 1$                             ; 13
-    ld hl, (_segNext)                   ; this one sets a count
-    ld a, (hl)
-    out (c), a
-    ld a, #0x8A                         ; register 10, the line counter
-    out (c), a
-    inc hl
-    ld b, (hl)                          ; the interrupts to the next that does
-    inc hl
-    ld (_segNext), hl
-    ld hl, #_gs_hRun
-    inc b
-    dec b
-    jr nz, 1$
-    ld hl, #_GSL_stripsIdle             ; the end of the chain
-1$: exx                                 ; 4
+    djnz gs_hBack                       ; 13
+gs_hCount:
+    ld hl, (_segNext)                   ; 16 this one sets a count
+    outi                                ; 16
+    ld a, #0x8A                         ; 7  register 10, the line counter
+    out (0xBF), a                       ; 11
+    ld b, (hl)                          ; 7  the interrupts to the next that does
+    inc hl                              ; 6
+    inc b                               ; 4
+    dec b                               ; 4
+    jr nz, gs_hMore                     ; 7
+gs_hOther:
+    ld a, (hl)                          ; 7  the next: of a cut, or the end of the
+    inc hl                              ; 6  chain
+    ld b, (hl)                          ; 7
+    inc hl                              ; 6
+    ld (_segNext), hl                   ; 16
+    ld h, b                             ; 4
+    ld l, a                             ; 4
+gs_hBack:
+    exx                                 ; 4
     ex af, af'                          ; 4 '
     ei                                  ; 4
-    ret                                 ; 10: 116 cycles
+    ret                                 ; 10
+gs_hMore:
+    ld (_segNext), hl                   ; 16
+    ld hl, #_gs_hRun                    ; 10
+    exx
+    ex af, af'                          ; '
+    ei
+    ret
+
+    ; the line before a cut, just woken: its count (B, from gs_hSync),
+    ; its scroll, and the lines of colours of the run, each at the end of a line
+_gs_hCut::                              ; 25
+    ld a, (de)                          ; 7
+    out (0xBF), a                       ; 11
+    ld a, #0x88                         ; 7
+    out (0xBF), a                       ; 11
+    in a, (0xBF)                        ; 11
+    out (c), b                          ; 12
+    ld a, #0x8A                         ; 7
+    out (0xBF), a                       ; 11
+    ld hl, (_cutNext)                   ; 16
+    ld b, (hl)                          ; 7  four times the lines, and one
+    inc hl                              ; 6
+    outi                                ; 16 the entry
+    ld a, #0xC0                         ; 7  the palette
+    out (0xBF), a                       ; 11
+    dec c                               ; 4  the data port
+    nop                                 ; 4
+    nop                                 ; 4
+    jp 5$                               ; 10 187
+3$: ld a, (hl)                          ; 7  a line more: on to its scroll, if it
+    inc hl                              ; 6  has one
+    add a, e                            ; 4
+    ld e, a                             ; 4
+    ld a, d                             ; 4
+    adc a, #0                           ; 7
+    ld d, a                             ; 4
+    ld a, (de)                          ; 7
+    out (0xBF), a                       ; 11
+    ld a, #0x88                         ; 7
+    out (0xBF), a                       ; 11
+    ld a, (hl)                          ; 7  its entry
+    inc hl                              ; 6
+    out (0xBF), a                       ; 11
+    ld a, #0xC0                         ; 7
+    out (0xBF), a                       ; 11
+    ld a, #2                            ; 7
+4$: dec a                               ; 4
+    jr nz, 4$                           ; 12, 7: 34
+    ld a, (hl)                          ; 7
+    jr 5$                               ; 12: 167
+5$: outi                                ; 16 203 cycles in, 219 and 235
+    outi                                ; 16
+    outi                                ; 16
+    djnz 3$                             ; 13: 228 a line
+    ld a, (hl)                          ; 7  243 in: the line after the last, 15
+    inc hl                              ; 6
+    ld (_cutNext), hl                   ; 16
+    inc de                              ; 6  past the scroll of the last
+    or a, a                             ; 4
+    jr z, 6$                            ; 12
+    ld a, (de)                          ; 7  the next line has its own: there is no
+    inc de                              ; 6  interrupt for it, it would be let in
+    out (0xBF), a                       ; 11 too late to set a count
+    ld a, #0x88                         ; 7
+    out (0xBF), a                       ; 11
+6$: ld hl, (_segNext)                   ; 16
+    ld b, (hl)                          ; 7
+    inc hl                              ; 6
+    inc c                               ; 4
+    inc b                               ; 4
+    dec b                               ; 4
+    jr z, gs_hOther                     ; 7
+    ld (_segNext), hl                   ; 16
+    ld hl, #_gs_hRun                    ; 10
+    exx                                 ; 4
+    ex af, af'                          ; 4 '
+    ei                                  ; 4
+    ret                                 ; 10 199 cycles into that line at the most
+
+    ; two lines before a cut: its count, that of the next for it, and to sleep.
+    ; Asleep 183 cycles in, 141 with no scroll to write: the interrupt before,
+    ; on the line above, lets it in up to 31 late
+_gs_hSyncValue::
+    ld a, (de)                          ; 7
+    out (0xBF), a                       ; 11
+    ld a, #0x88                         ; 7
+    out (0xBF), a                       ; 11
+    inc de                              ; 6
+_gs_hSync::
+    in a, (0xBF)                        ; 11
+    ld hl, (_segNext)                   ; 16
+    outi                                ; 16
+    ld a, #0x8A                         ; 7
+    out (0xBF), a                       ; 11
+    ld b, (hl)                          ; 7
+    inc hl                              ; 6
+    ld (_segNext), hl                   ; 16
+    ld hl, #_gs_hCut                    ; 10
+    exx                                 ; 4
+    ex af, af'                          ; 4 '
+    ei                                  ; 4
+    halt                                ; 4
+    ret
+
+    ; a cut of two colours by itself, on the line before it
+_gs_hPair::                             ; 25
+    ld a, (de)                          ; 7
+    out (0xBF), a                       ; 11
+    ld a, #0x88                         ; 7
+    out (0xBF), a                       ; 11
+    in a, (0xBF)                        ; 11
+    inc de                              ; 6
+    ld hl, (_cutNext)                   ; 16
+    inc hl                              ; 6
+    outi                                ; 16 the entry
+    ld a, #0xC0                         ; 7
+    out (0xBF), a                       ; 11
+    dec c                               ; 4
+    jr 6$                               ; 12
+6$: jr 7$                               ; 12
+7$: jr 8$                               ; 12
+8$: outi                                ; 16 190 cycles in, and 214
+    nop                                 ; 4
+    nop                                 ; 4
+    outi                                ; 16
+    inc hl                              ; 6  the third is as it was
+    inc hl                              ; 6
+    ld (_cutNext), hl                   ; 16
+    inc c                               ; 4
+    jp gs_hCount                        ; 10
   __endasm;
 }
 
-/* the frame's chain armed: the top strip's scroll, the VBlank's count, the
-   dispatch on its first interrupt. v: the table to show */
+/* the frame's chain armed: the top strip's scroll, its colours - the ones the
+   cuts change -, the VBlank's count, the dispatch on its first interrupt. v:
+   the table to show */
 static void arm (const unsigned char *v) __naked
 {
   (void)v;                              /* in HL */
@@ -231,13 +492,34 @@ static void arm (const unsigned char *v) __naked
     out (0xBF), a
     ld a, #0x88
     out (0xBF), a
-    ld a, (_countStart)
+    inc hl
+    push hl                             ; the value of the first interrupt
+    ld hl, #_colors
+    ld b, (hl)                          ; five times its lines of colours
+    inc hl
+    ld a, b
+    or a, a
+    jr z, 2$
+    ld c, #0xBF
+1$: outi                                ; the entry
+    ld a, #0xC0
+    out (0xBF), a
+    dec c
+    outi
+    outi
+    outi
+    inc c
+    djnz 1$
+2$: ld (_cutNext), hl                   ; the runs of cuts, past them
+    ld hl, (_segShown)
+    ld a, (hl)
     out (0xBF), a
     ld a, #0x8A
     out (0xBF), a
     inc hl
-    push hl                             ; the value of the first interrupt
-    ld a, (_segTable)
+    ld a, (hl)
+    inc hl
+    ld (_segNext), hl
     exx
     pop de
     ld b, a
@@ -932,7 +1214,7 @@ void GSL_stripsUpdate (unsigned int x) __naked
     jr nz, 8$
     ld hl, #_at + 1
     ld de, (_filling)
-    ld a, (_leading)
+    ld a, (L_LEADING)
     ld b, a
     inc b
     ld a, (hl)
@@ -953,13 +1235,13 @@ void GSL_stripsUpdate (unsigned int x) __naked
     djnz 52$
     jr 7$
 8$: ld hl, (_filling)                   ; else by the program
-    ld a, (_leading)
+    ld a, (L_LEADING)
     ld e, a
     ld d, #0
     add hl, de
     ld (_fillOut), hl
     call _fillTable
-    ld a, (_leading)
+    ld a, (L_LEADING)
     or a, a
     jr z, 7$
     ld hl, (_filling)
@@ -972,7 +1254,7 @@ void GSL_stripsUpdate (unsigned int x) __naked
     inc hl
     dec a
     jr nz, 6$
-7$: ld a, (_middle)
+7$: ld a, (L_MIDDLE)
     or a, a
     call nz, _insertMiddle
     ld a, #1
@@ -998,9 +1280,16 @@ void GSL_stripsVBlank (void) __naked
     ld (_filling), hl
     xor a, a
     ld (_filled), a
-1$: ld hl, #_segTable + 1
-    ld (_segNext), hl
-    ld hl, (_showing)
+    ld a, (_laid)
+    or a, a
+    jr z, 1$
+    ld hl, (_segBack)                   ; and its chain, if the strips moved
+    ld de, (_segShown)
+    ld (_segShown), hl
+    ld (_segBack), de
+    xor a, a
+    ld (_laid), a
+1$: ld hl, (_showing)
     call _arm
     ld a, (_armed)
     or a, a
@@ -1023,6 +1312,334 @@ void GSL_stripsPause (void) __naked
   __endasm;
 }
 
+/* Strips strip.. on by as many lines as take the first to line: their lines
+   shifted, the table's rules checked on what changes (gs_fits), and the chain
+   laid out again from the strip above them on (gs_lay), in the table that is
+   not on show. ~5,000 cycles with 2 strips and ~7,000 with 7, when it goes on
+   from where the last move did; up to ~3,000 if they can't move */
+unsigned char GSL_stripsMove (unsigned char strip, unsigned char count, unsigned char line) __naked
+{
+  (void)strip;                          /* in A */
+  (void)count;                          /* in L */
+  (void)line;                           /* on the stack, taken off here */
+  __asm
+    ld c, a
+    ld b, l
+    pop de
+    ld hl, #0
+    add hl, sp
+    ld a, (hl)
+    inc sp
+    push de
+    ld e, a                             ; E: the line
+    ld a, (_stripCount)
+    ld d, a
+    ld a, c
+    or a, a
+    jp z, 9$                            ; the top one stays there
+    ld a, b
+    or a, a
+    jp z, 9$
+    cp a, #(GSL_STRIPS_MAX + 1)
+    jp nc, 9$
+    add a, c
+    jp c, 9$
+    dec a
+    cp a, d
+    jp nc, 9$                           ; past the last, or nothing runs
+    push ix
+    push iy
+    ld iy, #_strips - 1                 ; IY: the strip above them
+    ld l, b
+    ld b, #0
+    add iy, bc
+    ld a, c
+    ld (_mFirst), a
+    ld a, l
+    ld (_mCount), a
+    ld c, a
+    push iy
+    pop ix
+    add ix, bc                          ; IX: the last of them
+    ld a, S_COUNT (iy)                  ; these two change height: not one whose
+    inc a                               ; values are set up at init
+    jr z, 8$
+    ld a, S_COUNT (ix)
+    inc a
+    jr z, 8$
+    ld a, e
+    sub a, S_LINE + 1 (iy)
+    ld (_mBy), a
+    call gs_samples
+    ld e, a
+    call gs_samplesAbove
+    add a, e
+    ld (_mValues), a
+    call gs_shift
+    call gs_fits
+    jr nz, 7$
+    call gs_samples
+    ld d, a                             ; D: the values of the last, E: above
+    call gs_samplesAbove
+    ld e, a
+    ld hl, #_mValues
+    ld a, (_lValues)
+    sub a, (hl)
+    add a, d
+    add a, e
+    cp a, #(GSL_STRIPS_IRQS_MAX + 2)
+    jr nc, 7$                           ; past the interrupts
+    ld (_lValues), a
+    ld a, S_COUNT (ix)                  ; the counts of theirs in the program
+    ld b, d
+    call gs_setCount
+    ld a, S_COUNT (iy)
+    ld b, e
+    call gs_setCount
+    ld a, (_mFirst)
+    dec a
+    call gs_lay
+    ld (_filled), a                     ; 0: a frame filled before is not shown
+    ld a, #2
+    ld (_stale), a
+    pop iy
+    pop ix
+    xor a, a
+    ret
+7$: ld a, (_mBy)                        ; as they were
+    neg
+    ld (_mBy), a
+    call gs_shift
+8$: pop iy
+    pop ix
+9$: ld a, #GSL_STRIPS_BAD_MOVE
+    ret
+
+    ; the lines of the strips that move, on by mBy. IY: the one above them
+gs_shift:
+    push iy
+    pop hl
+    ld a, (_mCount)
+    ld b, a
+    ld a, (_mBy)
+    ld c, a
+1$: inc hl
+    ld a, (hl)
+    add a, c
+    ld (hl), a
+    djnz 1$
+    ret
+
+    ; the count of the values of a strip, B, in the program, if it is there
+gs_setCount:
+    or a, a
+    ret z
+    ld hl, #_program
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld (hl), b
+    ret
+
+    ; A: the values of the strip above (IY), or of IX. Only A
+gs_samplesAbove:
+    push ix
+    push iy
+    pop ix
+    call gs_samples
+    pop ix
+    ret
+gs_samples:
+    ld a, S_STEP (ix)
+    cp a, #1
+    jr c, 2$
+    ld a, S_LINE + 1 (ix)
+    jr z, 1$
+    sub a, S_LINE (ix)                  ; one every 2 lines
+    inc a
+    srl a
+    ret
+1$: sub a, S_LINE (ix)                  ; one a line
+    ret
+2$: inc a                               ; one
+    ret
+
+    ; whether the strips that moved are where they can be: Z if so. Down the
+    ; screen; no cut above line CUT_FIRST, nor on the line after those a run
+    ; writes the scroll of; and none on one of these, but those that are there
+    ; since init, which move with it. IY: the strip above them, IX: their last.
+    ; Only what changes is checked: the first, against the ones above, and the
+    ; one after the last
+gs_fits:
+    bit 6, S_RUN + 1 (iy)               ; RUN_BOUND
+    jp nz, 9$
+    ld d, S_LINE + 1 (iy)               ; D: the line of the first
+    ld a, S_LINE (iy)
+    cp a, d
+    jp nc, 9$
+    ld a, S_LINE (ix)
+    cp a, #SCREEN_LINES
+    jp nc, 9$
+    cp a, d
+    jp c, 9$
+    push iy                             ; C: the line past the last run above, or
+    pop hl                              ; line 1
+    ld a, (_mFirst)
+    ld b, a
+    ld c, #1
+    call gs_pastRun
+    ld a, d
+    cp a, c
+    jp c, 9$
+    jr nz, 1$
+    ld a, S_RUN + 1 (iy)
+    and a, #RUN_LINES
+    jp nz, 9$
+1$: ld a, d
+    cp a, #CUT_FIRST
+    jr nc, 4$
+    push iy
+    ld a, (_mCount)
+    ld b, a
+2$: inc iy
+    ld a, S_RUN (iy)
+    and a, #RUN_LINES
+    jr z, 3$
+    ld a, S_LINE (iy)
+    cp a, #CUT_FIRST
+    jr c, 8$
+3$: djnz 2$
+    pop iy
+4$: push ix                             ; the same past the last
+    pop hl
+    ld a, (_mCount)
+    ld b, a
+    call gs_pastRun
+    ld a, S_LINE + 1 (ix)
+    cp a, #SCREEN_LINES
+    jr z, 6$
+    bit 6, S_RUN + 1 (ix)               ; RUN_BOUND
+    jr nz, 9$
+    ld e, a
+    ld a, S_LINE (ix)
+    cp a, e
+    jr nc, 9$
+    ld a, e
+    cp a, c
+    jr c, 9$
+    jr nz, 7$
+    ld a, S_RUN + 1 (ix)
+    and a, #RUN_LINES
+    jr nz, 9$
+    ret
+6$: ld a, #(SCREEN_LINES + 1)           ; the last of a run on the screen
+    cp a, c
+    jr c, 9$
+7$: xor a, a
+    ret
+8$: pop iy
+9$: or a, #1
+    ret
+
+    ; C: the first line past the last run among the B strips from HL up, or as
+    ; it was with none
+gs_pastRun:
+    push de
+    ld de, #S_RUN
+    add hl, de
+1$: ld a, (hl)
+    and a, #RUN_LINES
+    jr nz, 2$
+    dec hl
+    djnz 1$
+    pop de
+    ret
+2$: or a, a
+    sbc hl, de
+    add a, (hl)
+    inc a
+    ld c, a
+    pop de
+    ret
+  __endasm;
+}
+
+/* The strip's lines of colours one by one, in colors: the VBlank and the cuts
+   write what is there. ~400 cycles with one, ~100 for each one more */
+unsigned char GSL_stripsSetColor (unsigned char strip, unsigned char entry, unsigned char color) __naked
+{
+  (void)strip;                          /* in A */
+  (void)entry;                          /* in L */
+  (void)color;                          /* on the stack, taken off here */
+  __asm
+    ld b, a
+    ld c, l                             ; C: the entry
+    pop de
+    ld hl, #0
+    add hl, sp
+    ld a, (hl)
+    inc sp
+    push de
+    ld d, a                             ; D: the colour
+    ld e, #0                            ; E: those changed
+    ld a, (_stripCount)
+    ld l, a
+    ld a, b
+    cp a, l
+    jr nc, 9$                           ; none like it, or nothing runs
+    ld hl, #_strips + S_CUT
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld a, (hl)
+    or a, a
+    jr z, 9$                            ; no colours
+    push de
+    ld de, #S_COLUMN
+    add hl, de
+    ld e, b                             ; E: the strip
+    ld b, (hl)                          ; B: its lines of them
+    ld hl, #_colors
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld a, e
+    pop de
+1$: push af
+    ld a, c
+    sub a, (hl)
+    cp a, #3
+    jr nc, 2$
+    push hl
+    inc a
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld (hl), d
+    pop hl
+    inc e
+2$: inc hl
+    inc hl
+    inc hl
+    inc hl
+    pop af
+    or a, a
+    jr z, 3$                            ; the top strip: one after the other
+    inc hl
+3$: djnz 1$
+9$: ld a, e
+    ret
+  __endasm;
+}
+
 unsigned int GSL_stripsTableSize (const void *table) __naked
 {
   (void)table;                          /* in HL */
@@ -1037,42 +1654,58 @@ unsigned int GSL_stripsTableSize (const void *table) __naked
     inc hl
     ex de, hl
     ret
-1$: inc hl
+1$: push hl
+    inc hl
     ld b, (hl)                          ; the strips
     inc hl
-    ld de, #2
     inc b
-    jr 4$
-2$: inc hl
-    ld a, (hl)                          ; the flags of a strip
-    dec hl
-    ld c, #4
-    bit 2, a                            ; GSL_STRIP_GRADIENT: an end speed
-    jr z, 3$
-    inc c
-    inc c
-3$: bit 3, a                            ; GSL_STRIP_WAVE: a wave
-    jr z, 31$
-    inc c
-    inc c
-    inc c
-    inc c
-31$: bit 5, a                           ; GSL_STRIP_TAPER: another amplitude
-    jr z, 32$
-    inc c
-32$: ld a, c
-    add a, l
-    ld l, a
-    adc a, h
-    sub a, l
-    ld h, a
-    ld a, c
-    add a, e
+    jr 3$
+2$: call gs_next
+3$: djnz 2$
+    pop de
+    or a, a
+    sbc hl, de
+    ex de, hl
+    ret
+
+    ; HL: the strip after that at HL
+gs_next:
+    call gs_extra
+    bit 6, c
+    ret z
+    ld a, (hl)                          ; its lines of colours, 4 bytes each
+    inc hl
+    push de
     ld e, a
-    adc a, d
-    sub a, e
-    ld d, a
-4$: djnz 2$
+    ld d, #0
+    add hl, de
+    add hl, de
+    add hl, de
+    add hl, de
+    pop de
+    ret
+
+    ; HL: the colours of the strip at HL, or, with none, the next strip. C: its
+    ; flags
+gs_extra:
+    inc hl
+    ld c, (hl)
+    inc hl
+    inc hl
+    inc hl
+    bit 2, c                            ; GSL_STRIP_GRADIENT: an end speed
+    jr z, 1$
+    inc hl
+    inc hl
+1$: bit 3, c                            ; GSL_STRIP_WAVE: a wave
+    jr z, 2$
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+2$: bit 5, c                            ; GSL_STRIP_TAPER: another amplitude
+    ret z
+    inc hl
     ret
   __endasm;
 }
@@ -1086,10 +1719,10 @@ static const unsigned char quarterSine[65] = {
   102, 104, 106, 107, 109, 111, 112, 113, 115, 116, 117, 118, 120, 121, 122,
   122, 123, 124, 125, 125, 126, 126, 126, 127, 127, 127, 127};
 
-/* The table checked (gs_check), then each strip set up (gs_build): its
-   steps, its values' interrupts, its part of the fill program, its gradient
-   and its wave; then the chain (gs_chain). Then the first update. The
-   checks come first, all of them, so that what is wrong with a table is the
+/* The table checked (gs_check), then each strip set up (gs_build): its line,
+   its steps, its part of the fill program, its gradient and its wave; then the
+   colours (gs_colors) and the chain (gs_lay). Then the first update. The
+   checks come first, all that can, so that what is wrong with a table is the
    same whatever else is */
 unsigned char GSL_stripsInit (const void *table, unsigned int x) __naked
 {
@@ -1118,11 +1751,19 @@ unsigned char GSL_stripsInit (const void *table, unsigned int x) __naked
     ld a, #GSL_STRIPS_NO_ISR
     jr nz, 9$
     push ix
+    push iy
+    ld de, #_segTable
+    ld (_segBack), de
+    ld de, #_segTable + SEG_ROOM
+    ld (_segShown), de
     call gs_check
     or a, a
     call z, gs_build
     or a, a
-    call z, gs_chain
+    call z, gs_colors
+    or a, a
+    call z, gs_layAll
+    pop iy
     pop ix
     or a, a
     jr nz, 9$                           ; refused
@@ -1157,7 +1798,8 @@ gs_ret:
 gs_check:
     xor a, a
     ld (_iPlain), a
-    ld de, #0xC000                      ; D: the flags version 2 has not; E: waves
+    ld (_iTop), a
+    ld de, #0x8000                      ; D: the flags version 2 has not; E: waves
     ld c, #GSL_STRIPS_MAX
     ld a, (hl)
     sub a, #GSL_STRIPS_V2
@@ -1185,7 +1827,7 @@ gs_check:
     ld a, (hl)                          ; the line; version 1: the row
     jr z, 3$
     cp a, #SCREEN_ROWS
-    jr nc, 8$
+    jp nc, 8$
     add a, a
     add a, a
     add a, a
@@ -1253,7 +1895,11 @@ gs_check:
 42$: ld a, (_iPlain)
     inc a
     ld (_iPlain), a
-6$: dec b
+6$: ld a, (_iFlags)
+    and a, #GSL_STRIP_COLORS
+    call nz, gs_checkColors
+    ret nz
+    dec b
     jp nz, 2$
     xor a, a
     ret
@@ -1262,6 +1908,55 @@ gs_check:
 8$: ld a, #GSL_STRIPS_BAD_ROWS
     ret
 9$: ld a, #GSL_STRIPS_BAD_MODE
+    ret
+
+    ; the colours of a strip, HL at them, C its line plus 1: Z, and HL past
+    ; them, or A the answer. 1 to COLOR_LINES lines, each an entry with two more
+    ; after it, on the palette. The top strip has them if any does, for they are
+    ; what the VBlank puts back; no cut above line CUT_FIRST, where the chain is
+    ; not up yet. One of two colours: of a cut of one line
+gs_checkColors:
+    push bc
+    push de
+    ld b, (hl)                          ; B: the lines
+    inc hl
+    ld d, #0x60                         ; D: what the entries cannot have
+    ld a, c
+    dec a
+    jr nz, 1$
+    inc a                               ; the top strip
+    ld (_iTop), a
+    ld d, #(0x60 | RUN_TWO)
+    jr 2$
+1$: cp a, #CUT_FIRST
+    jr c, 9$
+    ld a, (_iTop)
+    or a, a
+    jr z, 9$
+2$: ld a, b
+    dec a
+    jr z, 3$                            ; one: of two colours, maybe
+    ld d, #(0x60 | RUN_TWO)
+    cp a, #GSL_STRIPS_COLOR_LINES
+    jr nc, 9$
+3$: ld a, (hl)
+    and a, d
+    jr nz, 9$
+    ld a, (hl)
+    and a, #0x1F
+    cp a, #30
+    jr nc, 9$
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    djnz 3$
+    xor a, a
+    jr 10$
+9$: ld a, #GSL_STRIPS_BAD_COLORS
+    or a, a
+10$: pop de
+    pop bc
     ret
 
     ; ---- each strip set up: A the answer -------------------------------------
@@ -1281,12 +1976,14 @@ gs_build:
     ld (_gradients), a
     ld (_waves), a
     ld (_iStrip), a
-    ld hl, #_values + 2                 ; the interrupts of the changes: room for
-    ld (_iIrqAt), hl                    ; two dummies before
     ld hl, #_program
     ld (_iProgram), hl
     ld hl, (_iFirst)
-1$: call gs_line                        ; a strip: its line, flags, speed
+1$: push hl                             ; a strip: its line, flags, speed
+    call gs_next
+    ld (_iNext), hl
+    pop hl
+    call gs_line
     ld (_iLine), a
     inc hl
     ld a, (hl)
@@ -1303,16 +2000,7 @@ gs_build:
     inc hl
     inc hl
 2$: ld (_iWaveAt), hl
-    bit 3, a                            ; GSL_STRIP_WAVE
-    jr z, 3$
-    inc hl
-    inc hl
-    inc hl
-    inc hl
-    bit 5, a                            ; GSL_STRIP_TAPER
-    jr z, 3$
-    inc hl
-3$: ld (_iNext), hl
+    ld hl, (_iNext)
     ld a, (_iStrip)
     inc a
     ld b, a
@@ -1354,44 +2042,56 @@ gs_build:
     inc de
     ld (de), a
 
-    ld a, (_iEnd)                       ; its values, and their interrupts:
-    ld d, a                             ; D the end, E the line of a value, C the
-    ld a, (_iLine)                      ; lines to the next
-    ld e, a
-    ld c, #1
+    ld a, (_iLine)                      ; its values: one, or one a line, or
+    ld c, a                             ; one every 2. C: its line
+    ld a, (_iEnd)
+    sub a, c
+    ld b, a                             ; B: the values
     ld a, (_iFlags)
+    ld e, #0                            ; E: the lines from one to the next
     and a, #PER_LINE
-    jr z, 7$
+    jr nz, 7$
+    ld b, #1
+    jr 8$
+7$: inc e
     ld a, (_iFlags)
     and a, #GSL_STRIP_HALF
     jr z, 8$
-    inc c
-    jr 8$
-7$: ld a, d                             ; one value: the strip
-    sub a, e
-    ld c, a
-8$: ld b, #0
-    ld hl, (_iIrqAt)
-9$: ld a, e
-    cp a, d
-    jr nc, 11$
+    inc e
     inc b
-    or a, a
-    jr z, 10$                           ; line 0: the VBlank writes it
-    ld a, l
-    cp a, #<(_values + 2 + GSL_STRIPS_IRQS_MAX)
-    jp z, 99$                           ; past the interrupts
-    ld a, e
-    dec a
-    ld (hl), a                          ; the line before: its interrupt
-    inc hl
-10$: ld a, e
-    add a, c
-    ld e, a
-    jr 9$
-11$: ld (_iIrqAt), hl
-    ld a, b
+    srl b
+8$: ld a, b
     ld (_iSamples), a
+    ld hl, #_strips                     ; its record
+    ld a, (_iStrip)
+    add a, l
+    ld l, a
+    adc a, h
+    sub a, l
+    ld h, a
+    ld (hl), c                          ; S_LINE
+    ld a, e
+    ld de, #S_COLUMN
+    add hl, de
+    ld (hl), a                          ; S_STEP
+    add hl, de
+    ld (hl), d                          ; S_RUN: none, till gs_colors
+    add hl, de
+    ld a, (_iFlags)
+    and a, #(GSL_STRIP_GRADIENT | GSL_STRIP_TAPER)
+    ld a, #HEIGHT_FIXED
+    jr nz, 9$
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_WAVE
+    jr z, 9$
+    ld a, (_iProgram)                   ; a plain wave: the count of its operation
+    sub a, #<_program
+    add a, #4
+9$: ld (hl), a                          ; S_COUNT
+    add hl, de
+    ld a, (_iFlags)
+    and a, #GSL_STRIP_COLORS            ; S_CUT: it has them, and gs_colors says
+    ld (hl), a                          ; where
 
     ld a, (_iFlags)                     ; its part of the program
     and a, #PER_LINE
@@ -1555,6 +2255,26 @@ gs_build:
     jp nz, 1$
     ld hl, (_iProgram)
     ld (hl), #OP_END
+    ld e, a                             ; the record past the last: line 192, and
+    ld d, #0                            ; no run
+    ld hl, #_strips
+    add hl, de
+    ld (hl), #SCREEN_LINES
+    ld de, #S_RUN
+    add hl, de
+    ld (hl), d
+    ld ix, #_strips                     ; the values of all of them, that of line
+    ld a, (_iCount)                     ; 0 too
+    ld b, a
+    ld c, #0
+33$: call gs_samples
+    add a, c
+    ld c, a
+    inc ix
+    djnz 33$
+    ld (_lValues), a
+    cp a, #(GSL_STRIPS_IRQS_MAX + 2)
+    jr nc, 99$                          ; past the interrupts
     xor a, a
     ret
 99$: ld a, #GSL_STRIPS_TOO_MANY
@@ -1949,91 +2669,580 @@ gs_shl7:
     ld l, a
     ret
 
-    ; ---- the chain: the dummies of the VBlank, and the counts --------------
-gs_chain:
-    ld hl, (_iIrqAt)
-    ld de, #_values + 2
-    or a, a
-    sbc hl, de
-    ld b, l                             ; B: the interrupts of the changes
+    ; ---- the colours: of the top strip, then the runs of cuts. A the answer --
+    ; A run takes a byte, and each of its lines four of colours and one: whether
+    ; the next has a scroll of its own. A cut that starts on the last line of the
+    ; one before or on the next goes on with its run, that line between writing
+    ; the last colours again. IY: the strip, HL: its place in the table, DE:
+    ; where its colours go
+gs_colors:
     xor a, a
-    ld (_leading), a
-    ld (_middle), a
-    ld c, a                             ; C: the count of the VBlank
-    or a, b
-    ld (_irqs), a
-    ret z                               ; none: the scroll never changes
-    ld hl, #_values                     ; the lines they come on
-    ld a, (_values + 2)                 ; the line of the first change
-    cp a, #2
-    jr c, 1$
-    sub a, #2                           ; two dummies before it, on R and
-    srl a                               ; 2R + 1: R = (its line - 2) / 2
-    ld c, a
-    ld (hl), a
+    ld (_colors), a
+    ld (_iRunLines), a
+    ld iy, #_strips
+    ld a, S_CUT (iy)
+    or a, a
+    ret z                               ; none, and so none below
+    ld hl, (_iFirst)
+    call gs_extra
+    ld a, (hl)
     inc hl
+    ld S_CUT (iy), #1
+    ld S_CUT_LINES (iy), a
+    ld c, a
+    add a, a
+    add a, a
+    ld e, a
+    add a, c
+    ld (_colors), a
+    ld c, e
+    ld b, #0
+    ld de, #_colors + 1
+    ldir
+1$: inc iy
+    ld a, S_LINE (iy)
+    cp a, #SCREEN_LINES
+    jp z, gs_bind
+    call gs_extra
+    ld a, S_CUT (iy)
+    or a, a
+    jr z, 1$
+    push iy                             ; the next with colours, or the bottom
+    pop ix
+2$: inc ix
+    ld a, S_LINE (ix)
+    cp a, #SCREEN_LINES
+    jr z, 3$
+    ld a, S_CUT (ix)
+    or a, a
+    jr z, 2$
+3$: ld b, (hl)                          ; B: its lines
+    inc hl
+    ld a, S_LINE (ix)
+    sub a, S_LINE (iy)
+    sub a, b
+    ld c, a                             ; C: those from its last to the next
+    ld a, #GSL_STRIPS_BAD_COLORS
+    ret c                               ; the next, or the bottom, comes before
+    ld a, S_LINE (ix)
+    cp a, #SCREEN_LINES
+    jr z, 4$
+    ld a, c
+    cp a, #2
+    ld a, #1
+    jr c, 5$
+4$: xor a, a
+    ld c, a
+5$: ld (_iJoins), a
+    ld a, b
+    add a, c
+    ld S_CUT_LINES (iy), a
+    push bc
+    ld c, a
+    add a, a
+    add a, a
+    add a, c
+    inc a
+    ld c, a                             ; the bytes they take, and the run
+    ld a, e
+    sub a, #<_colors
+    inc a
+    ld S_CUT (iy), a
+    dec a
+    add a, c
+    pop bc
+    jr c, 99$
+    cp a, #(GSL_STRIPS_COLORS_ROOM + 1)
+    jr c, 6$
+99$: ld a, #GSL_STRIPS_TOO_MANY
+    ret
+6$: ld a, (_iRunLines)
+    or a, a
+    jr nz, 7$
+    ld (_iRun), de                      ; it starts a run
+    ld (_iRunAt), iy
+    ld a, (hl)
+    and a, #RUN_TWO
+    ld S_RUN (iy), a
+7$: ld a, (_iRunLines)
+    add a, S_CUT_LINES (iy)
+    ld (_iRunLines), a
+    ld a, S_LINE (iy)
+    ld (_iLine), a
+    push iy
+    pop ix                              ; IX: the strip of the line before
+8$: call gs_lead
+    push bc
+    ld a, (hl)
+    and a, #0x1F
+    ld (de), a
+    inc hl
+    inc de
+    ld bc, #3
+    ldir
+    pop bc
+    djnz 8$
+    inc c
+    jr 10$
+9$: call gs_lead                        ; the last again, till the next
+    push hl
+    push bc
+    ld hl, #-5
+    add hl, de
+    ld bc, #4
+    ldir
+    pop bc
+    pop hl
+10$: dec c
+    jr nz, 9$
+    ld a, (_iJoins)
+    or a, a
+    jp nz, 1$
+    call gs_lead                        ; the end of the run: the line after
+    push hl
+    ld hl, (_iRun)
+    ld ix, (_iRunAt)
+    ld a, (_iRunLines)
+    ld c, a
+    or a, S_RUN (ix)
+    ld S_RUN (ix), a
+    ld a, c
+    add a, a
     add a, a
     inc a
     ld (hl), a
-    dec hl
-    ld a, #2
-    jr 3$
-1$: inc hl
-    or a, a
-    jr z, 2$
-    ld (hl), #0                         ; on line 1: a dummy on line 0
-    ld a, #1
-    jr 3$
-2$: inc hl                              ; on line 0: is the next on line 1?
-    ld a, b
-    dec a
-    jr z, 21$
-    ld a, (_values + 3)
-    dec a
-    jr z, 4$
-21$: ld (hl), #1                        ; no: a dummy there, after it
-    dec hl
-    ld (hl), #0
-    ld a, #1
-    ld (_middle), a
-    inc b
-    jr 4$
-3$: ld (_leading), a
-    add a, b
+    xor a, a
+    ld (_iRunLines), a
+    pop hl
+    jp 1$
+
+    ; the byte before a line of a run: 1 if the scroll changes on it. IX: the
+    ; strip of the line above. The line past the bottom goes by the last strip,
+    ; which may move up: there, a scroll no line shows
+gs_lead:
+    ld a, (_iLine)
+    cp a, #SCREEN_LINES
+    jr z, 1$
+    cp a, S_LINE + 1 (ix)
+    jr nz, 1$
+    inc ix
+1$: sub a, S_LINE (ix)
+    jr z, 3$                            ; the first of a strip
+    push bc
     ld b, a
-4$: ld a, b
-    ld (_irqs), a
-    ld a, c
-    ld (_countStart), a
-    inc hl                              ; each interrupt: the count the run-out
-    ld ix, #_segTable + 1               ; after next reloads with, where it
-    ld d, #0                            ; is not the one there already. D: the
-5$: inc d                               ; interrupts since the last that set one
-    ld a, b
-    cp a, #3
-    ld a, #255                          ; the last two: 255, never out
-    jr c, 6$
-    inc hl
-    ld a, (hl)
-    dec hl
-    sub a, (hl)
+    ld a, S_STEP (ix)
+    or a, a
+    jr z, 2$                            ; one value, on its first
     dec a
-6$: cp a, c
+    and a, b                            ; every line, or every 2
+    xor a, #1
+2$: pop bc
+    jr 4$
+3$: inc a
+4$: ld (de), a
+    inc de
+    ld a, (_iLine)
+    inc a
+    ld (_iLine), a
+    ret
+
+    ; the strips that start on a line a run writes the scroll of, marked: they
+    ; stay where they are from it. A: 0, the answer
+gs_bind:
+    ld iy, #_strips
+    ld c, #1                            ; C: the first line past the last run
+1$: inc iy
+    ld a, S_LINE (iy)
+    cp a, #SCREEN_LINES
+    jr z, 3$
+    cp a, c
+    jr nc, 2$
+    set 6, S_RUN (iy)                   ; RUN_BOUND
+2$: ld a, S_RUN (iy)
+    and a, #RUN_LINES
+    jr z, 1$
+    add a, S_LINE (iy)
+    inc a
     ld c, a
-    jr nz, 7$
-    ld a, b
-    dec a
-    jr nz, 8$
-7$: ld -1 (ix), d
-    ld 0 (ix), c
-    inc ix
-    inc ix
+    jr 1$
+3$: xor a, a
+    ret
+
+    ; ---- the chain, laid out in segBack: A 0 ---------------------------------
+    ; Strip by strip: an interrupt a value, on the line before, those the
+    ; run before writes left out (gs_burst); then, if the next starts a run,
+    ; its sync and its own, or that of a pair. The sync writes a value on the
+    ; line before a cut. gs_lay, A a strip: from it on, or from one above it, if
+    ; how far the chain was before is known, and keeping that for A; gs_layAll:
+    ; all of it
+gs_layAll:
+    ld a, #0xFF
+    ld (_laidStrip), a
+    ld a, #GSL_STRIPS_MAX               ; the record past the last: never
+gs_lay:
+    ld c, a
+    ld a, (_laidStrip)
+    ld e, a
+    ld a, c
+    add a, #<_strips
+    ld (_lMark), a
+    ld a, c
+    cp a, e
+    jr c, 0$
+    jr nz, 12$
+    ld a, #<(_strips + GSL_STRIPS_MAX)  ; kept already
+    ld (_lMark), a
+12$: ld iy, #_strips
     ld d, #0
-8$: inc hl
-    djnz 5$
-    ld -1 (ix), #0                      ; the end of the chain
+    add iy, de
+    ld hl, #_laidTo
+    ld de, #_lay
+    ld bc, #LAY
+    ldir
+    ld a, (_laidAt)
+    ld c, a                             ; B is 0
+    ld ix, (_segBack)
+    ld a, (_laid)
+    or a, a
+    jr nz, 13$                          ; what is laid out before it is in the
+    ld hl, (_segShown)                  ; table on show, or in this one, if a move
+    ld de, (_segBack)                   ; since the last VBlank
+    push bc
+    ldir
+    pop bc
+13$: add ix, bc
+    jr 1$
+0$: ld ix, (_segBack)
+    inc ix                              ; the count of the VBlank, the interrupts
+    inc ix                              ; to the first that sets one
+    ld hl, #_lay
+    ld b, #LAY
+    xor a, a
+14$: ld (hl), a
+    inc hl
+    djnz 14$
+    ld hl, #(I_NONE * 257)
+    ld (L_WHAT), hl
+    inc a
+    ld (L_FREE), a                      ; line 0 is for the VBlank
+    ld iy, #_strips
+1$: .db 0xFD, 0x7D                      ; ld a, iyl
+    ld hl, #_lMark
+    cp a, (hl)
+    call z, gs_keep
+    ld c, S_LINE (iy)                   ; C: the line of its first value
+    ld e, S_STEP (iy)                   ; E: the lines from one to the next
+    ld a, (L_FREE)
+    sub a, c
+    jr c, 3$
+    jr z, 3$
+    ld b, a                             ; on lines of a run: on past it
+    ld a, e
+    or a, a
+    jr z, 8$
+    dec a
+    jr z, 2$
+    inc b
+    res 0, b
+2$: ld a, c
+    add a, b
+    ld c, a
+3$: ld a, S_LINE + 1 (iy)
+    sub a, c
+    jr z, 8$
+    jr c, 8$
+    ld d, a                             ; D: the values. L: one on its last line
+    ld l, #1
+    ld a, e
+    or a, a
+    jr z, 4$
+    dec a
+    jr z, 5$                            ; one a line
+    ld a, d                             ; one every 2
+    inc a
+    srl a
+    ld d, a
+    jr nc, 5$
+    dec l
+    jr 5$
+4$: ld a, d                             ; one
+    ld d, #1
+    dec a
+    jr z, 5$
+    dec l
+5$: ld a, S_RUN + 1 (iy)
+    and a, #RUN_LINES
+    jr z, 6$
+    ld a, l
+    ld (_lSync), a
+    ld a, d
+    sub a, l
+    ld d, a
+6$: call gs_burst
+    jr 81$
+8$: xor a, a
+    ld (_lSync), a
+81$: inc iy
+    ld a, S_RUN (iy)
+    and a, #RUN_LINES
+    jr z, 10$
+    add a, S_LINE (iy)                  ; a run: it writes the scroll of the line
+    inc a                               ; after its last too
+    ld (L_FREE), a
+    ld a, S_RUN (iy)
+    cp a, #(RUN_TWO | 1)
+    jr nz, 9$
+    ld a, (_lSync)                      ; one line of two colours: by itself, if
+    or a, a                             ; no other interrupt comes on the lines
+    jr nz, 9$                           ; beside its own
+    ld a, S_STEP (iy)
+    dec a
+    jr z, 9$
+    ld a, S_LINE + 1 (iy)
+    sub a, S_LINE (iy)
+    dec a
+    jr z, 9$
+    ld b, S_LINE (iy)
+    dec b
+    ld c, #I_PAIR
+    jr 91$
+9$: ld a, (_lSync)
+    add a, #I_SYNC
+    ld c, a
+    ld b, S_LINE (iy)
+    dec b
+    dec b
+    call gs_put
+    ld b, S_LINE (iy)
+    dec b
+    ld c, #I_RUN
+91$: call gs_put
+10$: ld a, S_LINE (iy)
+    cp a, #SCREEN_LINES
+    jp nz, 1$
+    ld a, (L_FIRST)
+    or a, a
+    jr z, 11$                           ; none: the screen never changes
+    dec a
+    call z, gs_middle
+    ld b, #255                          ; the counts of the last two: never out
+    ld hl, (L_WHAT)
+    push hl
+    ld a, l
+    ld e, h
+    call gs_count
+    pop hl
+    ld b, #255
+    ld a, h
+    ld e, #I_END
+    call gs_count
+    ld a, (_lValues)                    ; the values: all but that of line 0,
+    dec a                               ; and the dummies
+    ld hl, #L_LEADING
+    add a, (hl)
+    ld hl, #L_MIDDLE
+    add a, (hl)
+11$: ld (_irqs), a
+    ld a, #1
+    ld (_laid), a
     xor a, a
     ret
+
+    ; how far the chain is before strip IY, kept
+gs_keep:
+    sub a, #<_strips
+    ld (_laidStrip), a
+    ld hl, #_lay
+    ld de, #_laidTo
+    ld bc, #LAY
+    ldir
+    ld a, (_segBack)
+    ld c, a
+    .db 0xDD, 0x7D                      ; ld a, ixl
+    sub a, c
+    ld (_laidAt), a
+    ret
+
+    ; D interrupts E lines apart, the first the line before C: each put by
+    ; itself till the count between them is set, and the rest come at it
+gs_burst:
+    ld a, d
+    or a, a
+    ret z
+    ld b, c
+    dec b
+    ld c, #I_LINE
+    dec d
+    jr z, gs_put
+    push bc
+    push de
+    call gs_put
+    pop de
+    pop bc
+1$: ld a, b
+    add a, e
+    ld b, a
+    push bc
+    push de
+    call gs_put
+    pop de
+    pop bc
+    dec d
+    ret z
+    ld a, (L_REG)
+    inc a
+    cp a, e
+    jr nz, 1$
+    ld hl, #L_SINCE
+    ld a, (hl)
+    add a, d
+    ld (hl), a
+    ld a, d
+    dec e
+    jr z, 2$
+    add a, a
+2$: ld hl, #L_LAST
+    add a, (hl)
+    ld (hl), a
+    ret
+
+    ; an interrupt: B its line, C what it is. Before the first, the dummies that
+    ; set the chain up: the count of the VBlank, R, runs out on lines R and
+    ; 2R + 1
+gs_put:
+    ld a, (L_FIRST)
+    sub a, #2
+    jp z, gs_put1
+    inc a
+    jr z, 3$
+    ld a, #2                            ; the first
+    ld (L_FIRST), a
+    push bc
+    ld a, b
+    sub a, #2
+    jr c, 1$
+    ld hl, #L_LEADING                    ; from line 2 on: two dummies, R = (its
+    ld (hl), #2                         ; line - 3) / 2: from line 3 none on the
+    jr z, 11$                           ; line before it, where a pair would come
+    dec a                               ; late
+11$: srl a
+    ld (L_REG), a
+    ld -2 (ix), a
+    ld b, a
+    ld c, #I_LINE
+    push af
+    call gs_put1
+    pop af
+    add a, a
+    inc a
+    ld b, a
+    ld c, #I_LINE
+    call gs_put1
+    pop bc
+    jr gs_put1
+1$: xor a, a                            ; on line 0 or 1: R = 0
+    ld (L_REG), a
+    ld -2 (ix), a
+    ld a, b
+    or a, a
+    jr z, 2$
+    ld a, #1                            ; on line 1: a dummy on line 0
+    ld (L_LEADING), a
+    ld bc, #I_LINE
+    call gs_put1
+    pop bc
+    jr gs_put1
+2$: ld a, #1                            ; on line 0: the next on line 1
+    ld (L_FIRST), a
+    pop bc
+    jr gs_put1
+3$: ld a, #2                            ; or a dummy there
+    ld (L_FIRST), a
+    ld a, b
+    dec a
+    jr z, gs_put1
+    push bc
+    call gs_middle
+    pop bc
+
+    ; an interrupt on line B, C what it is: the lines from the last to it are
+    ; the count of the last but one
+gs_put1:
+    ld hl, #L_LAST
+    ld a, b
+    sub a, (hl)
+    dec a
+    ld (hl), b
+    ld b, a
+    ld hl, #L_WHAT
+    ld a, (hl)
+    inc hl
+    ld e, (hl)
+    ld (hl), c
+    dec hl
+    ld (hl), e
+
+    ; the count of an interrupt, B, in the table: A what it is, E the next
+gs_count:
+    cp a, #I_NONE
+    ret z
+    or a, a
+    jr nz, 2$
+    ld hl, #L_SINCE
+    inc (hl)
+    ld a, e
+    dec a
+    cp a, #I_END
+    jr c, 1$                            ; before a cut, or the last: always
+    ld a, (L_REG)
+    cp a, b
+    ret z                               ; the one there already
+1$: ld a, (L_SINCE)
+    ld -1 (ix), a
+    jr 3$
+2$: cp a, #I_PAIR
+    jr nc, 3$
+    ld 0 (ix), b                        ; a sync: that of its run comes after it
+    inc ix
+    ld a, b
+    ld (L_REG), a
+    ret
+3$: ld 0 (ix), b
+    inc ix
+    ld a, b
+    ld (L_REG), a
+    xor a, a
+    ld (L_SINCE), a
+    inc ix                              ; the interrupts to the next that sets one
+    ld a, e
+    dec a
+    cp a, #I_END
+    ret nc
+    ld -1 (ix), #0                      ; none: the handler of the next
+    add a, a
+    ld e, a
+    ld d, #0
+    ld hl, #gs_handlers
+    add hl, de
+    ld a, (hl)
+    ld 0 (ix), a
+    inc hl
+    ld a, (hl)
+    ld 1 (ix), a
+    inc ix
+    inc ix
+    ret
+
+    ; a dummy on line 1, after one on line 0
+gs_middle:
+    ld a, #1
+    ld (L_MIDDLE), a
+    ld b, a
+    ld c, #I_LINE
+    jr gs_put1
+
+gs_handlers:
+    .dw _gs_hSync, _gs_hSyncValue, _gs_hPair, _GSL_stripsIdle
 
     ; ---- helpers ---------------------------------------------------------------
 

@@ -34,7 +34,8 @@ def W(v):
     return [v & 0xFF, (v >> 8) & 0xFF]
 
 
-V2, GRADIENT, WAVE, HALF, TAPER = 0xF2, 0x04, 0x08, 0x10, 0x20
+V2, GRADIENT, WAVE, HALF, TAPER, COLORS, TWO = 0xF2, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
+TOP = [0, COLORS, *W(0x100), 1, 1, 0x3F, 0x20, 0x00]       # a top strip with colours
 TABLES = [
     ('v1: three bands of sky', [4, 0, 0, *W(0x0033), 2, 0, *W(0x0066), 4, 0, *W(0x009A), 6, 0, *W(0x0100)]),
     ('v1, modes 1 and 2', [4, 0, 1, *W(0x0080), 3, 2, *W(-0x0040), 5, 1, *W(-0x0120), 9, 0, *W(0x0100)]),
@@ -53,8 +54,18 @@ TABLES = [
                                  60, 0, *W(0x0080),
                                  70, WAVE | 0, *W(0x0100), 2, 20, *W(0x0020),
                                  100, 1, *W(0x0200)]),
+    ('v2: colours, a flooded floor', [V2, 7,
+                                     0, COLORS, *W(0x0020), 2, 1, 0x3F, 0x20, 0x00, 4, 0x03, 0x02, 0x01,
+                                     16, 0, *W(0x0040), 32, 0, *W(0x0060), 48, 0, *W(0x0080), 64, 0, *W(0x0100),
+                                     150, COLORS, *W(0x0100), 1, 1, 0x3F, 0x3F, 0x3F,
+                                     152, COLORS | WAVE, *W(0x0100), 2, 24, *W(0x0040),
+                                     2, 1, 0x3C, 0x30, 0x10, 4, 0x33, 0x22, 0x11]),
+    ('v2: colours, two by two', [V2, 4, *TOP, 40, COLORS, *W(0x0080), 1, TWO | 1, 0x0F, 0x01, 0x00,
+                                 90, COLORS | WAVE | HALF, *W(0x0100), 3, 16, *W(0x0040), 1, TWO | 1, 0x3C, 0x10, 0x00,
+                                 140, COLORS, *W(0x0100), 1, TWO | 1, 0x3F, 0x20, 0x00]),
     ('v1: the playfield alone', [1, 0, 0, *W(0x0100)]),
 ]
+COLORED = next(k for k, t in enumerate(TABLES) if 'colours' in t[0])
 REFUSED = [         # patch_rom.py must refuse them
     ('three waves', [V2, 4, 0, 0, *W(0x100), 50, WAVE, *W(0x100), 4, 16, *W(0x10),
                      60, WAVE, *W(0x100), 4, 16, *W(0x10), 70, WAVE, *W(0x100), 4, 16, *W(0x10)]),
@@ -72,6 +83,16 @@ REFUSED = [         # patch_rom.py must refuse them
     ('tapered, past the room', [V2, 2, 0, 0, *W(0x100), 118, WAVE | TAPER, *W(0x100), 0, 16, *W(0x10), 5]),
     ('tapered, its byte missing', [V2, 2, 0, 0, *W(0x100), 180, WAVE | TAPER, *W(0x100), 2, 16, *W(0x10)]),
     ('a byte too many', [4, 0, 0, *W(0x0033), 2, 0, *W(0x0066), 4, 0, *W(0x009A), 6, 0, *W(0x0100), 0]),
+    ('colours, none on top', [V2, 2, 0, 0, *W(0x100), 50, COLORS, *W(0x100), 1, 1, 1, 2, 3]),
+    ('colours on line 3', [V2, 2, *TOP, 3, COLORS, *W(0x100), 1, 1, 1, 2, 3]),
+    ('colours, 12 lines', [V2, 2, *TOP, 50, COLORS, *W(0x100), 12] + 12 * [1, 1, 2, 3]),
+    ('colours, entry 30', [V2, 2, *TOP, 50, COLORS, *W(0x100), 1, 30, 1, 2, 3]),
+    ('colours, two on 2 lines', [V2, 2, *TOP, 50, COLORS, *W(0x100), 2, TWO | 1, 1, 2, 3, 1, 1, 2, 3]),
+    ('colours, over the next', [V2, 3, *TOP, 50, COLORS, *W(0x100), 3] + 3 * [1, 1, 2, 3]
+     + [52, COLORS, *W(0x100), 1, 1, 1, 2, 3]),
+    ('colours, past the room', [V2, 6, *TOP]
+     + sum([[20 * k, COLORS, *W(0x100), 10] + 10 * [1, 1, 2, 3] for k in range(1, 6)], [])),
+    ('colours, a byte missing', [V2, 2, *TOP, 50, COLORS, *W(0x100), 1, 1, 1, 2]),
 ]
 
 # the map: bars, 4 px light and 4 dark, a red mark every metatile (raw: every 4 tiles)
@@ -210,16 +231,19 @@ def main():
             answer = stops(os.path.join(VIEWER, template))
             print("  %-28s %s" % ("unpatched", "stops at fatal" if answer is not None else "RUNS ON"))
             bad += answer is None
-            # a table GSL_stripsInit refuses, past patch_rom.py: mode 3 in place of the first's
-            rom, err = patch(tmp, template, 'mt%s_refused' % mt, mt, TABLES[0][1])
-            image = bytearray(open(rom, 'rb').read())
-            at = image.find(bytes(TABLES[0][1]), 0xC000)
-            image[at + 6] = 3
-            open(rom, 'wb').write(image)
-            answer = stops(rom)
-            print("  %-28s %s" % ("a refused table (mode 3)",
-                                  "stops at fatal, GSL_stripsInit %s" % answer if answer == 3 else "WRONG: %s" % answer))
-            bad += answer != 3
+            # tables GSL_stripsInit refuses, past patch_rom.py: a byte changed in good ones, the
+            # mode of the second strip of the first and the entry of the top one's first colours
+            for name, k, byte, value, wanted in (('a refused table (mode 3)', 0, 6, 3, 3),
+                                                 ('a refused table (entry 30)', COLORED, 7, 30, 7)):
+                rom, err = patch(tmp, template, 'mt%s_refused' % mt, mt, TABLES[k][1])
+                image = bytearray(open(rom, 'rb').read())
+                at = image.find(bytes(TABLES[k][1]), 0xC000)
+                image[at + byte] = value
+                open(rom, 'wb').write(image)
+                answer = stops(rom)
+                print("  %-28s %s" % (name, "stops at fatal, GSL_stripsInit %s" % answer if answer == wanted
+                                      else "WRONG: %s" % answer))
+                bad += answer != wanted
         print("patch_rom.py")
         for name, table in REFUSED:
             rom, err = patch(tmp, 'gsxlib_viewer_mt4.sms', 'refused', '4', table)

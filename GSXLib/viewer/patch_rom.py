@@ -50,6 +50,11 @@ BYTES_PER_DEF = {2: 8, 4: 32, 8: 128}
 STRIPS_V2        = 0xF2            # a version 2 table's first byte
 STRIPS_MAX       = {1: 8, 2: 16}   # strips in a table, by version
 STRIP_MODE, STRIP_GRADIENT, STRIP_WAVE, STRIP_HALF, STRIP_TAPER = 0x03, 0x04, 0x08, 0x10, 0x20
+STRIP_COLORS     = 0x40
+COLORS_TWO       = 0x80            # with an entry: only the first two colours of the line change
+COLOR_LINES      = 11              # lines of colours a strip has at the most, three colours each
+COLORS_ROOM      = 240             # bytes of RAM for all of them
+CUT_FIRST        = 4               # the first line colours can change on
 IRQS_MAX         = 128             # line interrupts a frame: one per line the scroll changes on
 GRADIENTS_MAX    = 8
 WAVES_MAX        = 2
@@ -105,7 +110,8 @@ def strip_table(t):
         i += 4
         if (line != 0) if k == 0 else (line <= strips[-1][0] or line >= SCREEN_LINES):
             return "strip table: lines must start at 0 and go down the screen", None
-        known = STRIP_MODE | STRIP_GRADIENT | STRIP_WAVE | STRIP_HALF | STRIP_TAPER if v == 2 else STRIP_MODE
+        known = STRIP_MODE | STRIP_GRADIENT | STRIP_WAVE | STRIP_HALF | STRIP_TAPER | STRIP_COLORS \
+            if v == 2 else STRIP_MODE
         if flags & STRIP_MODE == 3 or flags & ~known & 0xFF:
             return "strip table: modes are 0, 1 and 2, and a flag that doesn't exist", None
         if flags & (STRIP_TAPER | STRIP_WAVE) == STRIP_TAPER:
@@ -122,10 +128,25 @@ def strip_table(t):
             if waves == WAVES_MAX: return f"strip table: {WAVES_MAX} waves at the most", None
             waves += 1
             i += size
-        strips.append((line, flags, wave))
+        colors = 0
+        if flags & STRIP_COLORS:
+            if len(t) < i + 1 or len(t) < i + 1 + 4 * t[i]: return "strip table: shorter than its strips", None
+            colors = t[i]
+            if k and not strips[0][3]:
+                return "strip table: colours need the top strip to have those the others change", None
+            if k and line < CUT_FIRST:
+                return f"strip table: colours change from line {CUT_FIRST} on", None
+            if not 1 <= colors <= COLOR_LINES:
+                return f"strip table: 1 to {COLOR_LINES} lines of colours", None
+            for e in t[i + 1:i + 1 + 4 * colors:4]:
+                if e & 0x60 or e & 0x1F > 29 or e & COLORS_TWO and (colors > 1 or not k):
+                    return "strip table: a line of colours is of entries 0-29 and the two after, or, by itself " \
+                           "and below the top strip, of two", None
+            i += 1 + 4 * colors
+        strips.append((line, flags, wave, colors))
     if len(t) != i: return "strip table: its size does not match its strips", None
     irqs = gradients = room = 0
-    for k, (line, flags, wave) in enumerate(strips):
+    for k, (line, flags, wave, _) in enumerate(strips):
         end = strips[k + 1][0] if k + 1 < n else SCREEN_LINES
         per_line = flags & (STRIP_GRADIENT | STRIP_WAVE)
         step = (2 if flags & STRIP_HALF else 1) if per_line else end - line
@@ -142,6 +163,17 @@ def strip_table(t):
     if irqs > IRQS_MAX: return f"strip table: {irqs} line interrupts, {IRQS_MAX} at the most", None
     if gradients > GRADIENTS_MAX: return f"strip table: {GRADIENTS_MAX} gradients at the most", None
     if room > WAVE_ROOM: return f"strip table: its waves take {room} bytes of RAM, {WAVE_ROOM} at the most", None
+    cuts = [(line, colors) for line, _, _, colors in strips[1:] if colors]
+    room = 1 + 4 * strips[0][3]
+    for k, (line, colors) in enumerate(cuts):
+        end = cuts[k + 1][0] if k + 1 < len(cuts) else SCREEN_LINES
+        if line + colors > end:
+            return f"strip table: the {colors} lines of colours of the strip on line {line} run into line {end}", None
+        # a cut on the line after this one's last, or on the next, goes on from it: a line between takes room too
+        joins = k + 1 < len(cuts) and end < line + colors + 2
+        room += 5 * (end - line if joins else colors) + 1
+        if room > COLORS_ROOM: return f"strip table: its colours take over {COLORS_ROOM} bytes of RAM", None
+        room -= joins
     return None, n
 
 def anim_table(t):

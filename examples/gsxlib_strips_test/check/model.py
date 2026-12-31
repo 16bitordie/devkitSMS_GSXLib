@@ -2,7 +2,11 @@
 integer: what GSL_stripsInit makes of a table, and what each
 GSL_stripsUpdate / GSL_stripsVBlank leaves for the line interrupt."""
 
-V2, GRADIENT, WAVE, HALF, TAPER = 0xF2, 4, 8, 16, 32
+V2, GRADIENT, WAVE, HALF, TAPER, COLORS = 0xF2, 4, 8, 16, 32, 64
+TWO = 0x80                      # with a cut's entry: only its first two colours change
+COLOR_LINES = 11                # lines a cut takes at the most: 3 colours each, 32 entries
+COLOR_ROOM = 240                # bytes of RAM for all the colours
+CUT_FIRST = 4                   # the first line a cut can be on
 PER_LINE = GRADIENT | WAVE
 WAVE_ROOM, WAVE_PX = 512, 256   # the waves' RAM, and what a plain wave's px take of it
 TURN = 128                      # the steps of a turn a tapered wave's px go by
@@ -13,7 +17,7 @@ QS = [0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 51, 54, 57
       60, 63, 65, 68, 71, 73, 76, 78, 81, 83, 85, 88, 90, 92, 94, 96, 98, 100,
       102, 104, 106, 107, 109, 111, 112, 113, 115, 116, 117, 118, 120, 121, 122,
       122, 123, 124, 125, 125, 126, 126, 126, 127, 127, 127, 127]
-OK, BAD_COUNT, BAD_ROWS, BAD_MODE, BAD_WAVE, TOO_MANY, NO_ISR = range(7)
+OK, BAD_COUNT, BAD_ROWS, BAD_MODE, BAD_WAVE, TOO_MANY, NO_ISR, BAD_COLORS, BAD_MOVE = range(9)
 
 
 def s16(v):
@@ -31,9 +35,13 @@ def table_size(t):
     if t[0] != V2:
         return 1 + 4 * t[0]
     size = 2
-    for _ in range(t[1]):
+    for _ in range(t[1] if t[1] <= 16 else 0):
+        if size + 1 >= len(t):
+            break                       # one that makes no sense: refused before its end
         flags = t[size + 1]
         size += 4 + (2 if flags & GRADIENT else 0) + (4 if flags & WAVE else 0) + (1 if flags & TAPER else 0)
+        if flags & COLORS and size < len(t):
+            size += 1 + 4 * t[size]
     return size
 
 
@@ -86,16 +94,20 @@ class Strips:
         self.count = 0
         r = self.read(t)
         if r == OK:
-            r = self.schedule()
-        if r == OK and self.irqs:
+            r = self.set_up_values()
+        if r == OK:
             r = self.set_up_steps()
+        if r == OK:
+            r = self.set_up_colors()
+        if r == OK:
+            self.schedule()
         if r or not self.irqs:
             self.count = 0
             return r
         self.x = 0
         self.stale = 2
         self.filled = False
-        self.filling, self.showing = [0] * (1 + self.irqs), [0] * (1 + self.irqs)
+        self.filling, self.showing = [0] * (IRQS_MAX + 3), [0] * (IRQS_MAX + 3)
         return OK
 
     def read(self, t):
@@ -118,7 +130,7 @@ class Strips:
             i += 4
             if (line != 0) if k == 0 else (line <= last or line >= 192):
                 return BAD_ROWS
-            allowed = (3 | PER_LINE | HALF | TAPER) if v2 else 3
+            allowed = (3 | PER_LINE | HALF | TAPER | COLORS) if v2 else 3
             if flags & 3 == 3 or flags & ~allowed & 0xFF or flags & (TAPER | WAVE) == TAPER:
                 return BAD_MODE
             last = line
@@ -151,27 +163,43 @@ class Strips:
                     s['wave']['back'] = True
                 waves += 1
                 i += 5 if flags & TAPER else 4
+            s['colors'] = None
+            if flags & COLORS:
+                m, i = t[i], i + 1
+                if not 1 <= m <= COLOR_LINES or k and (line < CUT_FIRST or not strips[0]['colors']):
+                    return BAD_COLORS
+                s['colors'] = [list(t[i + 4 * j:i + 4 * j + 4]) for j in range(m)]
+                i += 4 * m
+                for e in s['colors']:
+                    if e[0] & 0x60 or e[0] & 31 > 29 or e[0] & TWO and (m > 1 or not k):
+                        return BAD_COLORS
+                s['two'] = bool(s['colors'][0][0] & TWO)
+                for e in s['colors']:
+                    e[0] &= 31
             strips.append(s)
         self.strips = strips
         self.count = n
         return OK
 
-    def schedule(self):
-        reals = []
-        n = len(self.strips)
-        for k, s in enumerate(self.strips):
-            end = self.strips[k + 1]['line'] if k + 1 < n else 192
+    def ends(self):
+        """the line past each strip's last"""
+        return [s['line'] for s in self.strips[1:]] + [192]
+
+    def value_lines(self):
+        """the lines the scroll changes on, below line 0, down the screen"""
+        out = []
+        for s, end in zip(self.strips, self.ends()):
             step = (2 if s['flags'] & HALF else 1) if s['flags'] & PER_LINE else end - s['line']
-            samples, line = 0, s['line']
-            while line < end:
-                samples += 1
-                if line:
-                    if len(reals) == IRQS_MAX:
-                        return TOO_MANY
-                    reals.append(line - 1)
-                line += step
-            s['samples'] = samples
-            s['span'] = samples - 1 if s['flags'] & GRADIENT else 0
+            lines = range(s['line'], end, step)
+            s['samples'] = len(lines)
+            out += [v for v in lines if v]
+        return out
+
+    def set_up_values(self):
+        if len(self.value_lines()) > IRQS_MAX:
+            return TOO_MANY
+        for s in self.strips:
+            s['span'] = s['samples'] - 1 if s['flags'] & GRADIENT else 0
         room = WAVE_ROOM - WAVE_PX * sum(1 for s in self.strips if s['wave'] and not s['wave']['taper'])
         for s in self.strips:
             w = s['wave']
@@ -185,35 +213,159 @@ class Strips:
                 room -= taper_room(*w['taper'], s['samples'])
                 if room < 0:
                     return TOO_MANY
-        self.irqs = 0
-        if not reals:
-            return OK
-        self.leading = self.middle = 0
-        if reals[0] >= 2:
-            r = (reals[0] - 2) // 2
-            lines = [r, 2 * r + 1] + reals
-            self.leading = 2
-        elif reals[0] == 1:
-            r = 0
-            lines = [0] + reals
-            self.leading = 1
-        else:
-            r = 0
-            if len(reals) >= 2 and reals[1] == 1:
-                lines = reals
-            else:
-                lines = [0, 1] + reals[1:]
-                self.middle = 1
-        self.lines = lines
-        self.irqs = len(lines)
-        self.count_start = r
-        # each interrupt's count write, or None
-        self.counts, prev = [], r
-        for k in range(self.irqs):
-            nxt = lines[k + 2] - lines[k + 1] - 1 if k + 2 < self.irqs else 255
-            self.counts.append(nxt if nxt != prev or k + 1 == self.irqs else None)
-            prev = nxt
         return OK
+
+    def set_up_colors(self):
+        """the cuts' runs of lines: a cut writes a line of colours at the end of
+        each line from the one before its strip's first on. One that starts on
+        the line after another's last, or on the next, is one run with it, that
+        line between writing the last colours of the one before again"""
+        for s in self.strips:
+            s['run'] = s['held'] = None
+        cuts = [s for s in self.strips[1:] if s['colors']]
+        room = 1 + 4 * len(self.strips[0]['colors']) if self.strips[0]['colors'] else 0
+        run = None
+        for k, s in enumerate(cuts):
+            n = len(s['colors'])
+            nxt = cuts[k + 1]['line'] if k + 1 < len(cuts) else 192
+            if s['line'] + n > nxt:
+                return BAD_COLORS           # the next would start before its last colours
+            joins = k + 1 < len(cuts) and nxt < s['line'] + n + 2
+            if run is None:
+                run = s
+                s['run'] = []
+            s['lines'] = [list(e) for e in s['colors']]
+            if joins:
+                s['lines'] += [list(s['colors'][-1]) for _ in range(nxt - s['line'] - n)]
+            run['run'].append(s)
+            room += 5 * len(s['lines'])
+            if room + 1 > COLOR_ROOM:
+                return TOO_MANY
+            if not joins:
+                run = None
+                room += 1
+        self.top = [list(e) for e in self.strips[0]['colors']] if self.strips[0]['colors'] else []
+        # the strips that start on a line a run writes the scroll of: they
+        # stay where they are from it
+        free = 1
+        for s in self.strips[1:]:
+            s['bound'] = s['line'] < free
+            if s['run']:
+                free = s['line'] + self.length(s) + 1
+        return OK
+
+    def goes_on(self):
+        """the last strip would have a value on line 192"""
+        s = self.strips[-1]
+        return bool(s['flags'] & PER_LINE) and (not s['flags'] & HALF or s['line'] % 2 == 0)
+
+    @staticmethod
+    def length(s):
+        return sum(len(c['lines']) for c in s['run'])
+
+    def schedule(self):
+        """the frame's interrupts: each a line, what it is, and the lines
+        whose scroll it writes (None: the one already on)"""
+        values = self.value_lines()
+        ends = self.ends()
+        its, held = [], set()
+        for k, s in enumerate(self.strips):
+            if not s['run']:
+                continue
+            y, n = s['line'], self.length(s)
+            sync = y - 1 in values
+            if s['two'] and n == 1 and not sync and ends[k] >= y + 2 and (
+                    not s['flags'] & PER_LINE or s['flags'] & HALF):
+                its.append((y - 1, 'pair', [y], s))
+                held.add(y)
+                continue
+            # it writes the scroll of the line after its last too
+            held |= set(range(y, y + n + 1))
+            if sync:
+                held.add(y - 1)
+            its.append((y - 2, 'sync', [y - 1] if sync else [], s))
+            its.append((y - 1, 'run', [v if v in values else None for v in range(y, y + n)]
+                        + [v for v in (y + n,) if v in values or v == 192 and self.goes_on()], s))
+        its += [(v - 1, 'line', [v], None) for v in values if v not in held]
+        its.sort(key=lambda i: i[0])
+        self.leading = self.middle = 0
+        self.its, self.lines, self.irqs = [], [], 0
+        if not its:
+            return
+        first = its[0][0]
+        r = max(0, first - 3) // 2
+        if first >= 2:
+            its = [(r, 'line', [None], None), (2 * r + 1, 'line', [None], None)] + its
+            self.leading = 2
+        elif first == 1:
+            its = [(0, 'line', [None], None)] + its
+            self.leading = 1
+        elif len(its) < 2 or its[1][0] != 1:
+            its = [its[0], (1, 'line', [None], None)] + its[1:]
+            self.middle = 1
+        self.its = its
+        self.lines = [i[0] for i in its]
+        self.irqs = self.leading + self.middle + len(values)    # the values in a table
+        self.count_start = r
+        # each interrupt's count write, or None: the count the run-out after
+        # next reloads with, written where it changes, by the last before a
+        # cut's, by a cut's, and by the last of all
+        self.counts, reg = [], r
+        for k, it in enumerate(its):
+            c = self.lines[k + 2] - self.lines[k + 1] - 1 if k + 2 < len(its) else 255
+            forced = it[1] != 'line' or k + 1 == len(its) or its[k + 1][1] in ('sync', 'pair')
+            self.counts.append(c if c != reg or forced else None)
+            reg = c
+
+    def move(self, first, count, line):
+        """GSL_stripsMove: strips first.. on to line, count of them, the
+        distances between them kept"""
+        n = len(self.strips)
+        if not self.count or not first or not count or first + count > n:
+            return BAD_MOVE
+        was = [s['line'] for s in self.strips]
+        moved = range(first, first + count)
+        now = [(v + line - was[first]) & 255 if k in moved else v for k, v in enumerate(was)]
+        free = 1
+        for k in range(1, n):
+            s = self.strips[k]
+            if now[k] <= now[k - 1] or now[k] >= 192:
+                return BAD_MOVE
+            if s['bound']:
+                if (k in moved) != (k - 1 in moved):
+                    return BAD_MOVE
+            elif now[k] < free or s['run'] and (now[k] < CUT_FIRST or now[k] == free):
+                return BAD_MOVE
+            if s['run']:
+                free = now[k] + self.length(s) + 1
+        if free > 193:
+            return BAD_MOVE
+        for s in (self.strips[first - 1], self.strips[first + count - 1]):
+            # their heights change: not a gradient's, nor a tapered wave's
+            if s['flags'] & GRADIENT or s['flags'] & TAPER:
+                return BAD_MOVE
+        for s, v in zip(self.strips, now):
+            s['line'] = v
+        if len(self.value_lines()) > IRQS_MAX:
+            for s, v in zip(self.strips, was):
+                s['line'] = v
+            self.value_lines()
+            return BAD_MOVE
+        self.schedule()
+        self.stale = 2
+        self.filled = False         # a frame filled before the move isn't shown
+        return OK
+
+    def set_color(self, strip, entry, color):
+        """GSL_stripsSetColor: how many of the strip's colours it changed"""
+        if not self.count or strip >= len(self.strips) or not self.strips[strip]['colors']:
+            return 0
+        n = 0
+        for e in self.top if strip == 0 else self.strips[strip]['lines']:
+            if 0 <= entry - e[0] < 3:
+                e[1 + entry - e[0]] = color
+                n += 1
+        return n
 
     def set_up_steps(self):
         self.moving = False
@@ -374,9 +526,31 @@ class Strips:
         return errs
 
     def vblank(self):
+        """GSL_stripsVBlank -> what the frame it arms does, or None: the
+        VBlank's scroll, count and colours, then each interrupt's line, what
+        it is, its count (or None), the scrolls it writes, and its colours, a
+        line each"""
         if not self.count:
             return None
         if self.filled:
             self.showing, self.filling = self.filling, self.showing
             self.filled = False
-        return list(self.showing)
+            self.shown = self.its, self.counts, self.count_start
+        its, counts, start = self.shown
+        out, at = [], 1
+        last = self.showing[0]
+        for (line, what, lines, s), c in zip(its, counts):
+            scrolls = []
+            for v in lines:
+                if v == 192:
+                    scrolls.append(None)    # whatever: no line shows it
+                    continue
+                if v is not None or what == 'line':
+                    last = self.showing[at]
+                    at += 1
+                scrolls.append(last)
+            colors = [list(e) for cut in s['run'] for e in cut['lines']] if what in ('run', 'pair') else []
+            if what == 'pair':
+                colors = [colors[0][:3]]
+            out.append((line, what, c, scrolls, colors))
+        return {'scroll': self.showing[0], 'count': start, 'colors': [list(e) for e in self.top], 'its': out}

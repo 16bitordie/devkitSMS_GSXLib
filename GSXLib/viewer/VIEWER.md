@@ -22,14 +22,14 @@ the leftmost column, and shows a diagnostic screen if the ROM is unpatched,
 the data version is unknown, the metatile size doesn't match the template,
 the map exceeds the viewer's limit, `GSL_stripsInit` refuses the strip table
 (the screen says why: `STRIPS: BAD COUNT`, `BAD LINES`, `BAD MODE OR FLAG`,
-`BAD WAVE`, `TOO MANY`), or `GSL_animInit` refuses the animation table
+`BAD WAVE`, `TOO MANY`, `BAD COLORS`), or `GSL_animInit` refuses the animation table
 (`ANIMATIONS: BAD VERSION`, `BAD COUNT`, `TOO MANY TILES`, `BAD ANIMATION`).
 
 With a **strip table** (data version 3; the table either version,
 [PARALLAX.md](../PARALLAX.md) §5) the viewer scrolls the screen's strips each
 their own way with GSXStrips, as the game's line interrupt would - strips on
-any line, gradients, waves (tapered ones too), a value every line or every 2
-- and, when they run, keeps the window at the top of the map (strips are rows
+any line, gradients, waves (tapered ones too), a value every line or every 2,
+colours of their own - and, when they run, keeps the window at the top of the map (strips are rows
 of the screen) and 8 px short of its right edge (PARALLAX.md §3). The templates link
 `crt0_strips.rel`, the strips' interrupt dispatch.
 
@@ -65,7 +65,7 @@ what the editor already exports.
 | `0xC020` | 16 | **sprite palette** (pad with 0 if fewer colors) | sprite palette |
 | `0xC030` | `tiles_size` | **tiles** (raw 4bpp planar, ≤ 14336 bytes = 448 tiles) | tiles |
 | `0xC030 + tiles_size` | ≤ 4109 | **scrolltable** (13-byte header + map body) | strip table (optional) |
-| after the scrolltable | ≤ 108 | **strip table** (optional, either version, PARALLAX.md §5) | animation table (optional, after the strip table if any) |
+| after the scrolltable | ≤ 320 | **strip table** (optional, either version, PARALLAX.md §5; ≤ 108 with no colours) | animation table (optional, after the strip table if any) |
 | after the strip table, or the scrolltable | — | **animation table** (optional, ANIMATION.md §3) | — |
 
 The sprite palette fills CRAM colors 16-31, which background tiles select with
@@ -109,21 +109,26 @@ Recommended hygiene: zero-fill both 16 KiB banks before writing the blobs
   minimum map size 17×14 (MT2) / 9×7 (MT4) / 5×4 (MT8) metatiles,
   OptionByte size code matching the chosen template
 * metatile definitions: `size word == file length`, multiple of 8/32/128, ≤ 16384
-* strip table (when there is one): what `GSL_stripsInit` accepts, in its
-  order — version 1: 1 to 8 strips of 4 bytes, rows; version 2 (first byte
-  `0xF2`): 1 to 16 strips, each 4 bytes plus what its flags add (2 for a
-  gradient, 4 for a wave, 1 more for a tapered one), lines; its length what
-  its strips make; the first strip on line 0, each next one lower, all above
-  line 192 (row 24); modes 0, 1 or 2 and no flag that doesn't exist (version
-  1: none at all), tapered only with a wave; waves of 1 to 31 px (a tapered
-  one, at one end at least: the other may have 0), 2 lines long or more, 2 at
-  the most; then 128 line interrupts at the most (one for each line the scroll
-  changes on, line 0 aside: a strip's first, each of a gradient's or wave's
-  values), 8 gradients (of 2 values or more), tapered waves of 127 values, and
-  512 bytes of RAM for the waves: 256 each plain one, and a tapered one of 2
-  values or more 69 + its values + twice the px each reaches (PARALLAX.md §5;
-  `taper_room()` in `patch_rom.py`). `strip_table()` in `patch_rom.py` is the
-  reference
+* strip table (when there is one): what `GSL_stripsInit` accepts, in its order
+  — version 1: 1 to 8 strips of 4 bytes, rows; version 2 (first byte `0xF2`):
+  1 to 16 strips, each 4 bytes plus what its flags add (2 for a gradient, 4
+  for a wave, 1 more for a tapered one, 1 for colours and 4 for each line of
+  them), lines; its length what its strips make; the first strip on line 0,
+  each next one lower, all above line 192 (row 24); modes 0, 1 or 2 and no
+  flag that doesn't exist (version 1: none at all), tapered only with a wave;
+  waves of 1 to 31 px (a tapered one, at one end at least: the other may have
+  0), 2 lines long or more, 2 at the most; 1 to 11 lines of colours, each of
+  an entry from 0 to 29 (plus 0x80, only in a strip of one line of them that
+  isn't the top one), on no strip that starts above line 4 nor on any if the
+  top one has none; then 128 line interrupts at the most (one for each line
+  the scroll changes on, line 0 aside: a strip's first, each of a gradient's
+  or wave's values), 8 gradients (of 2 values or more), tapered waves of 127
+  values, and 512 bytes of RAM for the waves: 256 each plain one, and a
+  tapered one of 2 values or more 69 + its values + twice the px each reaches
+  (PARALLAX.md §5; `taper_room()` in `patch_rom.py`); and last, every strip's
+  lines of colours over before the next strip with colours, or the screen's
+  bottom, and 240 bytes of RAM for all of them (PARALLAX.md §5).
+  `strip_table()` in `patch_rom.py` is the reference
 * animation table (when there is one): what `GSL_animInit` accepts, in its
   order (ANIMATION.md §3) — first byte `0xA1`; at most 16 tile and 8
   palette animations; each with no flag but `ONCE`, `BY_GAME` and `SHOWN`,

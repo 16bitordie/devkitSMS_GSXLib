@@ -23,7 +23,9 @@ example (three strips: far 1/4, near 1/2, playfield 1:1).
 GSXLib also ships it as a runtime: **GSXStrips** (`GSXStrips.lib`, see
 section 7) runs the strips of a section 5 strip table - the one an editor
 exports - with the line interrupt, the counter schedule and the
-synchronization rule of section 4 done for you.
+synchronization rule of section 4 done for you. Its strips can also have
+**colours of their own** - water, a cave, a sky at dusk - and the game can move
+them up and down the screen while it runs.
 
 ---
 
@@ -58,7 +60,19 @@ them, shifted by their own offset — which leads to the golden rule below.
   line; written from ~227 to ~447 cycles in, from the line after that. The
   instruction the interrupt lands on delays it by up to ~23 cycles. SMSlib's
   ISR reaches a C handler ~300 cycles in - two lines; GSXStrips' handlers
-  write 63 cycles in - the next line.
+  write 61 cycles in - the next line.
+* **Colours** (measured on a Master System 2 with
+  `examples/gsxlib_line_colors`, which has the whole story): while the VDP
+  draws a line it takes few of the CPU's writes to the palette, and what it
+  takes shows from there on. Between a line and the next it takes them three
+  times, so **three colours change with no trace on the screen, of consecutive
+  palette entries**: written 16 cycles apart (three `OUTI`), the first 200 to
+  209 cycles after the interrupt of the line before comes. That is so tight
+  that the CPU has to be asleep, waiting for that interrupt (`HALT`). Two,
+  written 24 apart, have three times the room, and an interrupt taken as it
+  comes makes it. A fourth never fits: more colours take the lines below, three
+  each. Don't go by Emulicious here: it shows as clean some that the console
+  doesn't.
 * **Count**: each boundary costs one IRQ. GSXStrips runs up to 128 a frame:
   version 1 tables cap the export at **8 tile-row strips**, version 2 ones
   at 16 strips starting on any line, and per-line strips (section 6).
@@ -80,6 +94,9 @@ every column's content independent of alignment.
 * This is the key **editor validation**: when the user marks map rows as a
   non-playfield strip, verify their content repeats with a valid period and
   warn otherwise ("this strip will show seams").
+* A strip that moves as the playfield does (mode 0, speed `0x0100`) is the
+  playfield too: any content will do. That is what a zone with colours of its
+  own is, a flooded floor say.
 
 One related engine fact becomes visible with parallax: **at the absolute
 right limit of the map** (`camera X == map width - 256`), the engine's
@@ -177,22 +194,26 @@ strip.
 Strips on any line, and **per-line strips**: a gradient of speeds from a
 strip's first line to its last, a wave - as tall all over, or **tapered**,
 one height on the strip's first line and another on its last -, or both, a
-value every line or every 2. A version 2 table starts with `0xF2` (a version
-1 table starts with its strip count, 1..8, so the two can't be confused); the
-rest is strips of 4 to 11 bytes:
+value every line or every 2; and strips with **colours of their own**. A
+version 2 table starts with `0xF2` (a version 1 table starts with its strip
+count, 1..8, so the two can't be confused); the rest is strips of 4 to 11
+bytes, and what their colours take:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | byte | `0xF2`: version 2 |
 | 1 | byte | strip count N (1..16) |
 | | byte | `line`: the strip's first scanline; entry 0 must be 0; strictly ascending, below 192 |
-| | byte | `flags`: bits 0-1 the mode (as version 1); bit 2 `GRADIENT`; bit 3 `WAVE`; bit 4 `HALF` (a value every 2 lines); bit 5 `TAPER` (only with `WAVE`); bits 6-7 0 |
+| | byte | `flags`: bits 0-1 the mode (as version 1); bit 2 `GRADIENT`; bit 3 `WAVE`; bit 4 `HALF` (a value every 2 lines); bit 5 `TAPER` (only with `WAVE`); bit 6 `COLORS`; bit 7 0 |
 | | word | `speed`, signed 8.8 (as version 1) — with `GRADIENT`, the strip's first line's |
 | | word | `GRADIENT`: `end_speed`, signed 8.8 — the strip's last line's, in the same mode; the lines between in proportion |
 | | byte | `WAVE`: `amplitude`, px, 1..31 — with `TAPER`, the strip's first line's, 0..31 |
 | | byte | `WAVE`: `wavelength`, lines a cycle, 2 or more |
 | | word | `WAVE`: `crest_speed`, signed 8.8 lines a frame the crests move down (negative: up) |
 | | byte | `TAPER`: `end_amplitude`, px, 0..31 — the strip's last line's; not 0 at both ends |
+| | byte | `COLORS`: `lines`, 1..11 — how many lines of colours follow, 4 bytes each |
+| | byte | — `entry`, 0..29: the first of three consecutive palette entries (0-15 the background's, 16-31 the sprites'); bit 7 (`TWO`), in a strip of one line that isn't the top one: only the first two change |
+| | 3 bytes | — their colours, as the palette takes them (`00BBGGRR`) |
 
 A strip with `GRADIENT` or `WAVE` takes a value every line (every 2 with
 `HALF`): its line's position - the first line's and the last line's in
@@ -206,11 +227,41 @@ that drift apart as the camera moves), of speeds of their own (flow), or of
 speeds over the stage; `end_speed` 0x0100 in mode 0, or 0 in mode 2, ends the
 strip moving as the stage (the playfield) does.
 
+A strip with `COLORS` changes those colours, the background's or the sprites',
+on its first line, and they stay till another strip changes them, or the
+bottom of the screen. Three change there; with more `lines`, three more on
+each line below, a stair: put first the ones that show most. Only the entries
+that the strip shows otherwise than the one above it need writing; an entry
+that fills a line of three without changing is written with the colour it has.
+**The top strip's** are what every VBlank puts back at the top of the screen:
+it must have every entry the others change, with the colour the top of the
+screen shows, or from the second frame on it would have what the last strip
+left (`GSL_stripsInit` checks that it has colours, not which). With `TWO`, the
+third colour is still in the table and has to be the one that is there already:
+a cut of two colours costs less (section 7), but where it can't be made that
+way the runtime makes it as one of three. (These are the Master System's
+colours, a byte each: a Game Gear's take two.)
+
 Editor validations, beyond version 1's: ≤ 16 strips; ≤ 128 line
 interrupts — one for each line the scroll changes on below line 0: a
 strip's first, and each of a per-line strip's values; ≤ 8 gradients and
-≤ 2 waves, tapered or not; and what the waves take of the **512 bytes** of
-RAM they share:
+≤ 2 waves, tapered or not; the colours, and what the waves take of the
+**512 bytes** of RAM they share.
+
+The colours:
+
+* if a strip has them, the top one has them too, with every entry of the rest;
+* no strip that starts on lines 1 to 3 has them;
+* a strip's lines of colours end before the next strip that has them starts,
+  and before the bottom of the screen: `line + lines` ≤ its `line`, or 192;
+* in all they take no more than **240 bytes** of RAM: 1, and 4 for each line of
+  the top strip's; then, down the screen, 1 and 5 for each line of the others.
+  One that starts right after the last line of colours of the one before it, or
+  a line later, goes on with it: it saves its 1, but that line between, if there
+  is one, takes 5 as well. `strip_table()` in `viewer/patch_rom.py` is the
+  reference.
+
+The waves:
 
 * a wave that isn't tapered, 256;
 * a tapered one, 69 + its values (lines, or lines / 2 with `HALF`) + twice
@@ -332,10 +383,10 @@ measured (`examples/gsxlib_line_timing`: a write within ~224 cycles of the
 interrupt shows from the next line), a third way beat both: an interrupt on
 every line with a handler short enough to leave the main loop half of it -
 the IRQ vector dispatching through the shadow registers straight to it,
-which writes the line's value 63 cycles in, 116 cycles in all. It stays on
+which writes the line's value 61 cycles in, 113 cycles in all. It stays on
 the line with a game's main loop running (up to ~20 cycles of delay before
 the interrupt is taken, 140 to spare), and costs half of what HALT or a
-cycle-counted loop keep the CPU for: 6.4% of the frame for 32 lines, against
+cycle-counted loop keep the CPU for: ~6% of the frame for 32 lines, against
 ~12.5%. GSXStrips (section 7) runs per-line strips from a version 2 table
 that way: gradients, waves and tapered waves, a value every line or every 2.
 
@@ -344,10 +395,11 @@ that way: gradients, waves and tapered waves, a value every line or every 2.
 `GSXStrips.lib` (`src/GSXStrips.c`, `GSXStrips.h`) runs a section 5 strip
 table as it comes from the editor, either version: tile-row strips, strips
 on any line, and per-line strips - gradients, waves and tapered waves, a
-value every line or every 2 - in modes 0, 1 and 2. It is a library, so a game links only what
-it calls, and it knows nothing of the scroll engine but the window's x, so
-it works over GSXLib's maps (any metatile size) and over any other scroller
-that writes its columns aligned to the playfield scroll.
+value every line or every 2 - in modes 0, 1 and 2, with colours of their own or
+without. It is a library, so only a game that calls it links it, and it knows
+nothing of the scroll engine but the window's x, so it works over GSXLib's
+maps (any metatile size) and over any other scroller that writes its columns
+aligned to the playfield scroll.
 
 ```c
 #include "GSXStrips.h"
@@ -356,6 +408,7 @@ GSL_stripsInit(strip_table, GSL_getCurrentX());   /* once, before the first VBla
 
 for (;;) {
   /* ...the frame's logic, GSL_scroll(dx, 0)... */
+  if (rising) GSL_stripsMove(WATER, 1, --level);  /* before the update, if any */
   GSL_stripsUpdate(GSL_getCurrentX());            /* once, after GSL_scroll */
   SMS_waitForVBlank();
   GSL_VBlank();
@@ -365,20 +418,22 @@ for (;;) {
 
 | Call | When | What |
 |---|---|---|
-| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS`, `_BAD_MODE`, `_BAD_WAVE`, `_TOO_MANY` or `_NO_ISR`), works out each strip's steps for window moves of -8..+8 px, the line counter's chain, and a program that fills a frame's values. A table whose scroll never changes below line 0 (the playfield alone) runs nothing. A plain wave takes it ~0.05 s, a tapered one ~0.13 s if it has 24 values and up to 0.45 s if it takes all the RAM there is |
+| `GSL_stripsInit(table, x)` | once, the window placed | checks the table (returns `GSL_STRIPS_OK`, `_BAD_COUNT`, `_BAD_ROWS`, `_BAD_MODE`, `_BAD_WAVE`, `_TOO_MANY`, `_NO_ISR` or `_BAD_COLORS`), works out each strip's steps for window moves of -8..+8 px, the line counter's chain, and a program that fills a frame's values. A table whose scroll never changes below line 0 (the playfield alone) runs nothing. A plain wave takes it ~0.05 s, a tapered one ~0.13 s if it has 24 values and up to 0.45 s if it takes all the RAM there is |
 | `GSL_stripsTableSize(table)` | anywhere | the bytes a table takes, either version: to copy one |
 | `GSL_stripsUpdate(x)` | once a frame, after the frame's `GSL_scroll` | moves the strips on to the window's new x (and the drifting ones and the waves by a frame) into the table the next VBlank shows; a move over 8 px is a jump, the whole way from the x before (both 0..65535), so the strips at an x are the same however the window got there - init's first update is a jump from 0 |
-| `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled - strips or not | hands that table to the line interrupt, writes the top strip's scroll, starts the counter; with nothing to run, puts the dispatch back on `SMS_isr` |
+| `GSL_stripsVBlank()` | every VBlank, right after `GSL_VBlank`, interrupts enabled - strips or not | hands that table to the line interrupt, writes the top strip's scroll and colours, starts the counter; with nothing to run, puts the dispatch back on `SMS_isr` |
+| `GSL_stripsMove(strip, count, line)` | before the frame's `GSL_stripsUpdate`, on the frames a strip moves | strip `strip` (from 1: the top one stays) starts on `line`, and the next ones, `count` in all, go with it, the lines between them the same. Returns `GSL_STRIPS_OK`, or `GSL_STRIPS_BAD_MOVE` and nothing moves (see below) |
+| `GSL_stripsSetColor(strip, entry, color)` | in the VBlank, before `GSL_stripsVBlank` | another colour for one of a strip's, from that frame on. Returns how many of its lines of colours have the entry: 0, none |
 | `GSL_stripsPause()` | before any VDP access outside the VBlank (`GSL_refreshVDP`...); after aPLib or MBMlib | the line interrupt off until the next `GSL_stripsVBlank` - its register writes would send those writes elsewhere - and the dispatch back on `SMS_isr` |
 
 **Link `crt0_strips.rel` in place of `crt0_sms.rel`.** Its IRQ vector
 dispatches through the shadow registers - `ex af,af' : exx : jp (hl)`, HL'
 holding the handler - so an interrupt reaches the strips' handler with a
 whole set of registers of its own and nothing to save: the scroll is written
-63 cycles in (98 the frame's first), and an interrupt costs 116 cycles, 230
+61 cycles in (96 the frame's first), and an interrupt costs 113 cycles, 217
 where it sets the line counter's count, the frame's first 35 more. Every
 other interrupt - the VBlank's, and any while no strip's line is due - goes
-to `SMS_isr` untouched, 20 cycles later than through `crt0_sms`.
+to `SMS_isr` untouched, ~70 cycles later than through `crt0_sms`.
 `GSL_stripsInit` returns `GSL_STRIPS_NO_ISR` if the crt0 isn't there.
 **Nothing else may use the shadow registers** (`exx`, `ex af,af'`) with
 interrupts enabled: every interrupt jumps to HL', strips or not. GSXLib's
@@ -396,7 +451,7 @@ The synchronization rule of section 4 holds by construction: the update
 fills a second table during the frame, from the x `GSL_VBlank` will put on
 the screen, and `GSL_stripsVBlank` swaps it in. The chain: a line interrupt
 the line before each line the scroll changes on (a strip's first, each of a
-per-line strip's values), each writing its value 63 cycles in - the next
+per-line strip's values), each writing its value 61 cycles in - the next
 line, measured. The VBlank's count runs out twice to start the chain, on R
 and 2R + 1 (the most R that fits before the first change; dummies that write
 the scroll already showing); each interrupt sets the count the run-out after
@@ -404,35 +459,98 @@ next reloads with - only where it changes, so a run of lines is all short
 interrupts - and the last two set 255. A strip can start on any line from 1
 on.
 
+**A frame that takes too long** - the main loop isn't back at
+`SMS_waitForVBlank` when the VBlank comes - shows the last one again, with its
+strips and their colours. (A main loop that waits some other way has that done
+on every VBlank, before its own `GSL_stripsVBlank`: ~500 cycles more, and the
+same on the screen.) So code that writes to the VDP for longer than a frame - a
+screen loaded with the strips running - finds their interrupts in every one of
+them, not in the first alone: call `GSL_stripsPause()` before it.
+
+### Colours
+
+(`examples/gsxlib_flood` has all of this and the next section at work: a stage
+that floods.) A strip's colours change between the line above it and its
+first, three of them, and three more for each line of colours it has, on the
+lines below. The runtime does it on the cycles section 2 gives: for three, the
+interrupt two lines above the strip puts the CPU to sleep till the next one,
+which writes the scroll of the strip's first line and then the colours, and
+holds the CPU while there are lines of them, with the scroll of each line
+written on the way - waves go on through them. Two colours (`TWO`) take the
+interrupt of the line above as it comes, with no sleeping, if it can be: the
+strip is two lines tall at least and has no value on every line, and nothing
+changes on the line above it.
+
+What the game has to know:
+
+* the entries the strips have are the strips': the VBlank writes the top one's
+  every frame, and the others theirs on the way down. `SMS_setBGPaletteColor`
+  on one of them lasts till the next line that writes it: use
+  `GSL_stripsSetColor`, once for each strip that has the entry (one that
+  doesn't shows what the strip above it left). All the other entries are the
+  game's, as always;
+* GSXAnim's palette animations write to the palette, not to the strips: keep
+  them off the entries the strips have;
+* the sprites' colours change on that line of the screen, whatever sprite is
+  there: one that crosses it has some lines of each - a hero with the water to
+  the waist.
+
+### Moving strips
+
+`GSL_stripsMove` takes strips up and down while the game runs: water that
+rises, a curtain that falls. What moves is the line where the strip starts, not
+the picture: the map stays, and the rows the strip leaves or takes are scrolled
+and coloured as the strip they are in now. Some at once - foam, and the water
+under it - are one call with `count`, and separate ones a call each; all of
+them before the frame's `GSL_stripsUpdate`. It refuses, and moves nothing, if a
+strip would be where it can't:
+
+* they stay below the first line of the strip above them and above that of the
+  one after them, and none starts below line 191;
+* a strip with colours starts on line 4 or below;
+* after a strip with `n` lines of colours on line `y`, the next starts on line
+  `y + n + 1` or below, `y + n + 2` if it has colours too. One that starts
+  nearer in the table - foam two lines tall, over water with colours - is one
+  with it from then on: they only move together;
+* the strip above them and the last of them get taller or shorter: neither has
+  a gradient or a tapered wave, whose values are worked out at init for a
+  height. A plain wave, or a strip with one value, is fine;
+* the line interrupts are still 128 at the most.
+
 **What it costs a frame** (`examples/gsxlib_strips_test`, measured with
 ONIKIRI's smsprof; the update's to within ~5%):
 
 | | Line interrupts | `GSL_stripsUpdate`, moving |
 |---|---|---|
-| the table | 40, and one or two interrupts more that start the chain | ~830; ~1,250 with gradients or waves |
-| a strip | 116 cycles (230 where the count changes) | ~80; ~45 with gradients or waves in the table |
-| a gradient | 116 a value | ~1,280, and 61 a value |
-| a wave | 116 a value | ~610, and 82 a value |
-| a tapered wave | 116 a value | ~610, and 46 a value; while its crests move, ~140, 66 for each 128th of a turn they move in the frame, and 98 for each px a value moves |
+| the table | 35, and one or two interrupts more that start the chain | ~830; ~1,250 with gradients or waves |
+| a strip | 113 cycles (217 where the count changes) | ~80; ~45 with gradients or waves in the table |
+| a gradient | 113 a value | ~1,280, and 61 a value |
+| a wave | 113 a value | ~610, and 82 a value |
+| a tapered wave | 113 a value | ~610, and 46 a value; while its crests move, ~140, 66 for each 128th of a turn they move in the frame, and 98 for each px a value moves |
+| a strip's colours | three, ~430 more than the strip without them; 228 for each line of colours more, the scrolls of those lines with it. Two, ~190 | — (`GSL_stripsVBlank`, ~470 cycles, ~100 more for each line of the top strip's) |
+| `GSL_stripsSetColor` | — | ~400 if the strip has one line of colours, ~100 more for each of the rest |
+| `GSL_stripsMove` | — | ~5,000 with 2 strips, ~7,000 with 7; the first time, or when others move than the last time, up to ~10,000. The 16 there can be, ~18,000. Refused, ~400 to ~3,000 |
 | a jump of the window | — | ~400 to ~750 cycles a strip (a factor of 0 or 1:1, next to none), up to ~9,000 a gradient (the longer the move, the more) |
 
-So a version 1 table of 4 strips costs ~1,100 cycles of interrupts and
-~1,200 of update a frame; 32 lines of a gradient at a value a line, ~4,400
-and ~4,500 (15% of the frame together), and every 2 lines ~2,500 and ~3,500
-(10%). With the window still and nothing drifting, the update costs nothing
-once both tables are filled. A jump is another matter: ~3,000 cycles for 4
-strips, but up to ~80,000 with 16 strips and 8 gradients, more than a frame -
-jump with the screen off or blanked, or the VBlanks the frame misses show the
-strips wrong. Mind the frame a jump lands on: a game that draws the screen afresh
-(GSL_refreshVDP) and turns it back on in the same frame has that frame's
-logic and the jump to fit in what is left of it.
+So a version 1 table of 4 strips costs ~1,050 cycles of interrupts and ~1,200
+of update a frame; 32 lines of a gradient at a value a line, ~4,300 and ~4,500
+(15% of the frame together), and every 2 lines ~2,400 and ~3,500 (10%). A
+flooded floor - the playfield, and 40 lines of it with three colours of their
+own -, ~1,150 and ~950 (3.5%); with a wave on those lines, a value a line,
+~5,700 and ~5,100 (18%), every 2 lines ~3,500 and ~3,400 (12%). With the
+window still and nothing drifting, the update costs nothing once both tables
+are filled. A jump is another matter: ~3,000 cycles for 4 strips, but up to
+~80,000 with 16 strips and 8 gradients, more than a frame: the one on the
+screen stays there a frame or two longer. Mind the frame a jump lands on: a
+game that draws the screen afresh (GSL_refreshVDP) and turns it back on in the
+same frame has that frame's logic and the jump to fit in what is left of it.
 
 A **tapered wave** costs less than a plain one while its crests move at a
 calm pace, as water's do: init works out, for 128 steps of a turn, which
 values move a px from each step to the next, and a frame only walks the steps
 its crests have moved. 24 lines of a gradient and a wave of 0 to 4 px, 12
 lines a turn and an eighth of a line a frame: ~6,100 cycles of update (5,900
-to 6,700, the gradient's ~4,000 among them) and ~3,500 of interrupts; a plain
+to 6,700, the gradient's ~4,000 among them) and ~3,400 of interrupts; a plain
 wave of 4 px in its place, ~6,500 of update. Every line has its own height,
 and its px are where a sine of that height would put them to within 2/3 of a
 px (heights up to 4 px; to within 4/5 up to 8; 1 to 1.7 the taller ones,
@@ -446,8 +564,9 @@ Still yours: the window stays vertically locked (section 4); keep it 8 px
 short of the map's right edge (section 3); and the strips' rows must be
 periodic (section 3), which an editor that exports the table checks.
 
-**Sizes**: ~3.2 KB of code, all of it assembly, init too (none of SDCC's
-runtime library), and ~2.5 KB of RAM: up to 128 interrupts' values, twice,
-and the counts they set (0.5 KB); each strip's and each gradient's steps for
-each move of the window, for 16 strips and 8 gradients (1.2 KB); the waves'
-(0.5 KB): 256 px a plain one, what section 5 says a tapered one.
+**Sizes**: ~5 KB of code, all of it assembly, init too (none of SDCC's
+runtime library), and ~3 KB of RAM: up to 128 interrupts' values, twice
+(0.25 KB); what the interrupts are and the counts they set, twice (0.4 KB);
+the colours (0.25 KB); each strip's and each gradient's steps for each move of
+the window, for 16 strips and 8 gradients (1.2 KB); the waves' (0.5 KB): 256 px
+a plain one, what section 5 says a tapered one.
